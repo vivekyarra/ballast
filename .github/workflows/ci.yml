@@ -22,6 +22,9 @@ jobs:
       - name: UI protocol test against the mock backend
         run: python3 tools/test_mock_client.py
 
+      - name: GPU bridge (trace replay) and event analyst tests
+        run: bash tests/tools/run.sh
+
       - name: End-to-end scenario on the real backend
         run: |
           bash host/run_native.sh 8080 5

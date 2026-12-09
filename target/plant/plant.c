@@ -54,7 +54,7 @@ int main(int argc, char **argv)
     }
 #endif
     bl_rt_hires_timers("ballast-plant", 10000);     /* 10 us tolerance */
-    bl_rt_fifo("ballast-plant", 40, 0x1);           /* CPU 0 */
+    bl_rt_fifo("ballast-plant", 80, 0x1);           /* CPU 0 */
     bl_rt_describe(s->sched_desc[0], sizeof s->sched_desc[0]);
 
     const double fs = BL_FS_HZ, dt = 1.0 / fs;
@@ -113,6 +113,12 @@ int main(int argc, char **argv)
                 double target = 0.0;
                 if (atomic_load(&r->online) && !atomic_load(&r->on_ups)) {
                     double act = atomic_load(&r->busy) ? 1.0 : (double)r->filler_cmd;
+                    /* a real GPU rack: scale its MEASURED watts into the rack's MW range */
+                    if (r->src == BL_SRC_GPU && r->rated_w > r->idle_w && bl_now_s() - r->meas_t < 0.5) {
+                        act = (r->meas_w - r->idle_w) / (r->rated_w - r->idle_w);
+                        if (act < 0) act = 0;
+                        if (act > 1.2) act = 1.2;
+                    }
                     target = BL_RACK_IDLE_MW + (BL_RACK_BUSY_MW - BL_RACK_IDLE_MW) * act;
                     r->activity = (float)act;
                 }

@@ -46,6 +46,17 @@ typedef struct {
 int    bl_tick_start(bl_tick_t *t, double period_s, int pulse_prio);
 double bl_tick_wait(bl_tick_t *t);   /* blocks until the next tick; returns its scheduled time */
 
+/* QNX: permanently drop this process's privileged abilities: priorities above the unprivileged
+ * maximum (63), spawn, fork. Locked, so they cannot be regained. Returns 0 on success. */
+int bl_rt_drop_privilege(const char *who);
+
+/* Try to raise the calling thread to SCHED_FIFO prio (used to demonstrate that a dropped
+ * process cannot escalate). Returns 0 if it succeeded, else the errno. Restores policy on success. */
+int bl_rt_try_escalate(int prio);
+
+/* Pin the calling thread to cpu_mask without changing its scheduling policy. */
+int bl_rt_runmask(const char *who, uint32_t cpu_mask);
+
 /* CPU time consumed by the calling thread, in seconds. */
 double bl_thread_cpu_s(void);
 

@@ -41,7 +41,7 @@ static bl_shm_t *S;
 static void *slow_thread(void *arg)
 {
     (void)arg;
-    bl_rt_fifo("ballast-ctl/analysis", 15, 0);
+    bl_rt_fifo("ballast-ctl/analysis", 25, 0);
     static float win[BL_PWR_FS_HZ * 20];
     static float amp[200];
     const size_t n = sizeof win / sizeof win[0];
@@ -79,7 +79,7 @@ int main(void)
     bl_rt_hires_timers("ballast-ctl", 10000);       /* process-wide, before threads start */
     pthread_t th;
     pthread_create(&th, NULL, slow_thread, NULL);
-    bl_rt_fifo("ballast-ctl/fast", 30, 0x4);       /* CPU 2 */
+    bl_rt_fifo("ballast-ctl/fast", 90, 0x4);       /* CPU 2 */
     bl_rt_describe(S->sched_desc[2], sizeof S->sched_desc[2]);
     double wcet = 0, exec_acc = 0; int exec_n = 0;
 

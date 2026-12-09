@@ -39,6 +39,24 @@ int bl_rt_fifo(const char *who, int prio, uint32_t cpu_mask)
     return r;
 }
 
+int bl_rt_runmask(const char *who, uint32_t cpu_mask)
+{
+#ifdef __QNX__
+    if (ThreadCtl(_NTO_TCTL_RUNMASK, (void *)(uintptr_t)cpu_mask) == -1) {
+        fprintf(stderr, "%s: runmask 0x%x refused (%s)\n", who, cpu_mask, strerror(errno));
+        return errno;
+    }
+    g_mask = cpu_mask;
+#elif defined(__linux__)
+    cpu_set_t set; CPU_ZERO(&set);
+    for (int i = 0; i < 32; i++) if (cpu_mask & (1u << i)) CPU_SET(i, &set);
+    if (pthread_setaffinity_np(pthread_self(), sizeof set, &set) == 0) g_mask = cpu_mask;
+#else
+    (void)who; (void)cpu_mask;
+#endif
+    return 0;
+}
+
 int bl_rt_sporadic(const char *who, int hi_prio, int low_prio, double budget_ms, double period_ms)
 {
 #if defined(__QNX__) && defined(SCHED_SPORADIC)
@@ -77,6 +95,35 @@ int bl_rt_hires_timers(const char *who, uint64_t tolerance_ns)
     (void)who; (void)tolerance_ns;
     return 0;
 #endif
+}
+
+int bl_rt_drop_privilege(const char *who)
+{
+#ifdef __QNX__
+    const unsigned all = PROCMGR_ADN_ROOT | PROCMGR_ADN_NONROOT | PROCMGR_AOP_DENY | PROCMGR_AOP_LOCK;
+    int r = procmgr_ability(0,
+                            all | PROCMGR_AID_PRIORITY,
+                            all | PROCMGR_AID_SPAWN,
+                            all | PROCMGR_AID_FORK,
+                            PROCMGR_AID_EOL);
+    if (r != EOK) { fprintf(stderr, "%s: procmgr_ability failed (%s)\n", who, strerror(r)); return r; }
+    fprintf(stderr, "%s: dropped and locked abilities: priority>63, spawn, fork\n", who);
+    return 0;
+#else
+    (void)who;
+    return 0;
+#endif
+}
+
+int bl_rt_try_escalate(int prio)
+{
+    int pol; struct sched_param old, sp;
+    pthread_getschedparam(pthread_self(), &pol, &old);
+    memset(&sp, 0, sizeof sp);
+    sp.sched_priority = prio;
+    int r = pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
+    if (r == 0) pthread_setschedparam(pthread_self(), pol, &old);
+    return r;
 }
 
 static double mono_now(void)

@@ -108,7 +108,9 @@
       BL.setText(e.src, r.src === 'phone' ? 'PHONE' : r.src === 'gpu' ? 'GPU' : 'SIM');
       BL.setText(e.lbl, r.label);
       BL.setText(e.st, STATE_TXT[st]);
-      BL.setText(e.dev, (r.name || '') + (r.offset_ms > 0 ? ' · +' + r.offset_ms + ' ms' : ''));
+      BL.setText(e.dev, (r.name || '') +
+        (r.src === 'gpu' && typeof r.gpu_w === 'number' ? ' · ' + r.gpu_w.toFixed(0) + ' W measured' : '') +
+        (r.offset_ms > 0 ? ' · +' + Math.round(r.offset_ms) + ' ms' : ''));
       BL.setHTML(e.pw, BL.fmt.fix(r.p_mw, 1) + '<small>MW</small>');
     });
   }
@@ -117,7 +119,9 @@
   function renderCounters(m) {
     const c = m.counters || {};
     BL.setHTML($('cSamples'), BL.fmt.int(c.samples) + '<span>/</span><em class="' + (c.lost > 0 ? 'bad' : '') + '">' + BL.fmt.int(c.lost) + '</em>');
-    BL.setHTML($('cTicks'), BL.fmt.int(c.ctl_ticks) + '<span>/</span><em class="' + (c.ctl_missed > 0 ? 'bad' : '') + '">' + BL.fmt.int(c.ctl_missed) + '</em>');
+    const onTime = c.ctl_ticks > 0 ? (100 * (1 - c.ctl_missed / c.ctl_ticks)) : null;
+    BL.setHTML($('cTicks'), BL.fmt.int(c.ctl_ticks) + '<span>/</span><em class="' + (c.ctl_missed > 0 ? 'bad' : '') + '">' + BL.fmt.int(c.ctl_missed) + '</em>' +
+      (onTime === null ? '' : '<span> · ' + onTime.toFixed(1) + '% on time</span>'));
     BL.setText($('cEvents'), BL.fmt.int(c.events));
     renderSched(m);
   }
@@ -132,7 +136,9 @@
     BL.setText($('cWcet'), m.ctl_wcet_us === undefined ? '--' : BL.fmt.fix(m.ctl_wcet_us, 1));
     const st = $('stressTag');
     BL.setClass(st, 'stress' + (m.stress ? ' on' : ''));
-    BL.setText(st, m.stress ? 'STRESS ON (ops budget-capped)' : 'STRESS OFF');
+    const esc = m.escalation === 'refused' ? ' · priority escalation REFUSED' :
+                m.escalation === 'ALLOWED' ? ' · escalation ALLOWED' : '';
+    BL.setText(st, m.stress ? 'STRESS ON (ops budget-capped)' + esc : 'STRESS OFF');
   }
 
   /* -------------------------------------------------------------------- events */

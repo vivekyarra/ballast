@@ -167,7 +167,7 @@ int main(void)
     g_iof.write = io_write;
 
     for (int i = 0; i < N_COUNT; i++) {
-        iofunc_attr_init(&g_attr[i], S_IFNAM | (i == N_MODE ? 0664 : 0444), NULL, NULL);
+        iofunc_attr_init(&g_attr[i], S_IFNAM | (i == N_MODE ? 0600 : 0444), NULL, NULL);
         char path[64];
         snprintf(path, sizeof path, "/dev/ballast/%s", g_names[i]);
         if (resmgr_attach(dpp, &rattr, path, _FTYPE_ANY, 0, &g_cf, &g_iof, &g_attr[i]) == -1) {
