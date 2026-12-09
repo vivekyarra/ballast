@@ -11,6 +11,7 @@
  */
 #include "../common/ballast.h"
 #include "../dsp/comtrade.h"
+#include "../common/rt.h"
 #include <errno.h>
 #include <math.h>
 #include <pthread.h>
@@ -48,12 +49,6 @@ static pthread_mutex_t q_mx = PTHREAD_MUTEX_INITIALIZER;   /* priority inheritan
 static pthread_cond_t  q_cv = PTHREAD_COND_INITIALIZER;
 static int ev_counter = 0;
 
-static void set_prio(int prio)
-{
-    struct sched_param sp = { .sched_priority = prio };
-    int r = pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
-    if (r) fprintf(stderr, "ballast-rec: SCHED_FIFO %d unavailable (%s)\n", prio, strerror(r));
-}
 
 static void mkdirs(const char *p)
 {
@@ -149,7 +144,7 @@ static void write_event(const ev_t *e)
 static void *writer_thread(void *arg)
 {
     (void)arg;
-    set_prio(12);
+    bl_rt_fifo("ballast-rec/writer", 12, 0);
     while (g_run) {
         pthread_mutex_lock(&q_mx);
         while (q_head == q_tail && g_run) {
@@ -199,7 +194,8 @@ int main(void)
 
     pthread_t wt;
     pthread_create(&wt, NULL, writer_thread, NULL);
-    set_prio(50);
+    bl_rt_fifo("ballast-rec/capture", 50, 0x2);    /* CPU 1 */
+    bl_rt_describe(S->sched_desc[1], sizeof S->sched_desc[1]);
 
     uint64_t rd = atomic_load(&S->w_head);
     double last_trig_t = -1e9;

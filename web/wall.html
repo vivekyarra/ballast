@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ballast - Control Room Wall</title>
+<link rel="stylesheet" href="css/ballast.css">
+</head>
+<body class="wall down">
+<div id="stage">
+  <header class="topbar">
+    <div class="brand"><div class="logo"></div><div><b>BALLAST</b><small>AI DATA CENTER &#8596; GRID INTERFACE CONTROLLER</small></div></div>
+    <div class="badge neutral" id="bMode"><label>BALLAST MODE</label><b>--</b></div>
+    <div class="badge neutral" id="bRt"><label>RIDE-THROUGH</label><b>--</b></div>
+    <div class="badge neutral" id="bEss"><label>ESS STATE OF CHARGE</label><b class="num">--</b></div>
+    <div class="clockbox"><span class="conn closed" id="conn">DISCONNECTED</span><time id="clock">--:--:--</time></div>
+  </header>
+
+  <div class="wgrid">
+    <div class="col col-l">
+      <section class="panel" id="pPower">
+        <div class="phead">
+          <h2>Facility power at PCC</h2>
+          <div class="big num" id="pBig">--<small>MW</small></div>
+          <div class="grow"></div>
+          <div class="legend"><span><i style="background:var(--cyan)"></i>Grid draw (MW)</span><span><i style="background:var(--violet)"></i>ESS (+ = discharging)</span><span><i style="background:rgba(255,176,46,.5)"></i>Ride-through active</span></div>
+        </div>
+        <div class="chart"><canvas id="cPower"></canvas></div>
+      </section>
+      <div class="mini-row">
+        <section class="panel mini" id="pVolt">
+          <div class="phead"><h2>PCC voltage</h2><div class="grow"></div><div class="big num" id="vBig">--<small>pu</small></div></div>
+          <div class="chart"><canvas id="cVolt"></canvas></div>
+        </section>
+        <section class="panel mini" id="pFreq">
+          <div class="phead"><h2>Frequency</h2><div class="grow"></div><div class="big num" id="fBig">--<small>Hz</small></div></div>
+          <div class="chart"><canvas id="cFreq"></canvas></div>
+        </section>
+      </div>
+      <section class="panel" id="pRacks">
+        <div class="phead"><h2>Racks <span id="rCount" class="num"></span></h2><div class="grow"></div>
+          <div class="tlegend"><span><i style="background:#0d5a33"></i>COMPUTING</span><span><i style="background:#4a3406"></i>FILLER</span><span><i style="background:#0b1118"></i>IDLE</span><span><i style="background:#231545"></i>ON UPS</span><span><i style="background:#1c0b0f"></i>OFFLINE</span></div>
+        </div>
+        <div class="rgrid" id="rgrid"><div class="empty">Waiting for racks...</div></div>
+      </section>
+    </div>
+
+    <div class="col col-r">
+      <section class="panel" id="pSpec">
+        <div class="phead"><h2>Oscillation spectrum 0.1 - 20 Hz</h2></div>
+        <div class="alarm" id="alarm"><span id="alarmTxt">NO SUSTAINED OSCILLATION</span><span id="alarmVal" class="num"></span></div>
+        <div class="specstats">
+          <div class="stat"><label>DOMINANT MODE</label><b class="num" id="oHz">--<small>Hz</small></b></div>
+          <div class="stat"><label>AMPLITUDE</label><b class="num" id="oAmp">--<small>MW</small></b></div>
+        </div>
+        <div class="chart"><canvas id="cSpec"></canvas></div>
+      </section>
+      <section class="panel" id="pEvents">
+        <div class="phead"><h2>Event recorder (COMTRADE)</h2></div>
+        <div class="elist" id="elist"><div class="eempty">No events recorded yet.</div></div>
+      </section>
+      <section class="panel" id="pCount">
+        <div class="phead"><h2>Recorder &amp; controller health</h2></div>
+        <div class="cstrip">
+          <div class="card"><label>Samples recorded / lost</label><b class="num" id="cSamples">--</b></div>
+          <div class="card"><label>Control ticks / missed</label><b class="num" id="cTicks">--</b></div>
+          <div class="card"><label>Events</label><b class="num" id="cEvents">--</b></div>
+        </div>
+        <div class="phead" style="margin-top:10px"><h2>Real-time isolation</h2><div class="grow"></div><span class="stress" id="stressTag">STRESS OFF</span></div>
+        <div class="sched" id="sched"></div>
+        <div class="ctlloop">Control loop: exec <b class="num" id="cExec">--</b> &micro;s avg / <b class="num" id="cWcet">--</b> &micro;s worst</div>
+      </section>
+    </div>
+  </div>
+
+  <div class="footer"><b>Grid is simulated.</b> Rack timing is real compute on phones; rack power is modeled.</div>
+  <div id="offline"><div>DISCONNECTED &#8211; RECONNECTING</div></div>
+</div>
+<script src="js/common.js"></script>
+<script src="js/wall.js"></script>
+</body>
+</html>

@@ -9,6 +9,7 @@
  */
 #include "../common/ballast.h"
 #include "../dsp/dsp.h"
+#include "../common/rt.h"
 #include <math.h>
 #include <pthread.h>
 #include <sched.h>
@@ -35,19 +36,12 @@ static bl_shm_t *S;
 #define RT_RETURN_DT_S    0.25    /* recovery: one rack back per 250 ms */
 #define RT_RETURN_WAIT_S  1.0
 
-static void set_prio(int prio)
-{
-    struct sched_param sp = { .sched_priority = prio };
-    int r = pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
-    if (r) fprintf(stderr, "ballast-ctl: SCHED_FIFO %d unavailable (%s); running best-effort\n",
-                   prio, strerror(r));
-}
 
 /* ------------------------------------------------------------------ slow thread */
 static void *slow_thread(void *arg)
 {
     (void)arg;
-    set_prio(15);
+    bl_rt_fifo("ballast-ctl/analysis", 15, 0);
     static float win[BL_PWR_FS_HZ * 20];
     static float amp[200];
     const size_t n = sizeof win / sizeof win[0];
@@ -84,7 +78,9 @@ int main(void)
 
     pthread_t th;
     pthread_create(&th, NULL, slow_thread, NULL);
-    set_prio(30);
+    bl_rt_fifo("ballast-ctl/fast", 30, 0x4);       /* CPU 2 */
+    bl_rt_describe(S->sched_desc[2], sizeof S->sched_desc[2]);
+    double wcet = 0, exec_acc = 0; int exec_n = 0;
 
     const double dt = 1.0 / BL_CTL_HZ;
     double p_lp = -1.0;                 /* slow mean of grid draw (for ESS high-pass) */
@@ -105,6 +101,7 @@ int main(void)
         next += dt;
         bl_sleep_until(next);
         double now = bl_now_s();
+        double cpu0 = bl_thread_cpu_s();
 
         /* commands */
         uint32_t cs = atomic_load(&S->cmd_ctl.seq);
@@ -197,7 +194,11 @@ int main(void)
             k++;
         }
 
-        /* ---- deadline accounting: work must finish before the next tick ---- */
+        /* ---- execution time (thread CPU clock) and deadline accounting ---- */
+        double ex = bl_thread_cpu_s() - cpu0;
+        if (ex > wcet) { wcet = ex; S->ctl_wcet_us = (float)(wcet * 1e6); }
+        exec_acc += ex;
+        if (++exec_n == 1000) { S->ctl_exec_us = (float)(exec_acc / exec_n * 1e6); exec_acc = 0; exec_n = 0; }
         atomic_fetch_add(&S->ctl_ticks, 1);
         if (bl_now_s() > next + dt) atomic_fetch_add(&S->ctl_missed, 1);
     }

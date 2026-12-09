@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  host-build-and-test:
+    name: Host build, unit tests, end-to-end scenario
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build (native, -Wall -Wextra)
+        run: make CC=gcc
+
+      - name: Unit tests (DSP/COMTRADE, HTTP/WebSocket)
+        run: make test CC=gcc
+
+      - name: UI protocol test against the mock backend
+        run: python3 tools/test_mock_client.py
+
+      - name: End-to-end scenario on the real backend
+        run: |
+          bash host/run_native.sh 8080 5
+          python3 tests/e2e/scenario.py 127.0.0.1 8080 | tee /tmp/scenario.txt
+          bash host/run_native.sh stop
+          grep -q "lost=0" /tmp/scenario.txt
+          grep -q "racks dropped to backup: 0" /tmp/scenario.txt
+
+      - name: Upload logs and COMTRADE events
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ballast-run
+          path: |
+            /tmp/ballast/
+            /tmp/scenario.txt

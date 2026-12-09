@@ -1,0 +1,341 @@
+/* Ballast control-room wall (TV, 1920x1080 stage scaled to fit). */
+(function () {
+  'use strict';
+  const $ = function (id) { return document.getElementById(id); };
+  const C = { cyan: '#3fb8ff', green: '#2fd27a', amber: '#ffb02e', red: '#ff4d5e', violet: '#a58bff', blue: '#5b9dff',
+              dim: '#8798ab', faint: '#566478', grid: 'rgba(255,255,255,0.07)' };
+  const SPAN = 60;                         // seconds of history in the traces
+  const CH = { P: 0, ESS: 1, V: 2, F: 3, RT: 4 };
+  const ts = new BL.TimeSeries(1500, 5);   // 60 s at 20 Hz + margin
+  const S = { tel: null, ready: false };
+  const spec = { target: new Float32Array(200), disp: new Float32Array(200), f0: 0.1, df: 0.1, ymax: 10 };
+  const view = { p: { lo: 0, hi: 120 }, f: { lo: 59.9, hi: 60.1 } };
+  const events = [];
+
+  /* ------------------------------------------------------------ stage scaling */
+  const stage = $('stage');
+  function fitStage() {
+    const s = Math.min(window.innerWidth / 1920, window.innerHeight / 1080);
+    stage.style.transform = 'translate(' + ((window.innerWidth - 1920 * s) / 2) + 'px,' + ((window.innerHeight - 1080 * s) / 2) + 'px) scale(' + s + ')';
+  }
+  window.addEventListener('resize', fitStage); fitStage();
+
+  /* ---------------------------------------------------------------- connection */
+  const conn = BL.connect('/ws/ui', {
+    onstatus: function (s) {
+      const el = $('conn');
+      BL.setClass(el, 'conn ' + s);
+      BL.setText(el, s === 'open' ? 'LIVE' : s === 'connecting' ? 'CONNECTING' : 'DISCONNECTED');
+      document.body.classList.toggle('down', s !== 'open');
+      if (s === 'open') loadEvents();
+    },
+    onmessage: function (m) {
+      if (m.t === 'telemetry') onTelemetry(m);
+      else if (m.t === 'spectrum') onSpectrum(m);
+      else if (m.t === 'event') onEvent(m, true);
+    },
+  }, { staleMs: 3500 });
+
+  /* ----------------------------------------------------------------- telemetry */
+  function onTelemetry(m) {
+    S.tel = m;
+    ts.push(performance.now(), m.p_mw, m.ess_mw, m.v_pu, m.f_hz, m.rt_state && m.rt_state !== 'NORMAL' ? 1 : 0);
+
+    BL.setText($('pBig').firstChild, BL.fmt.fix(m.p_mw, 1));
+    BL.setText($('vBig').firstChild, BL.fmt.fix(m.v_pu, 3));
+    BL.setText($('fBig').firstChild, BL.fmt.fix(m.f_hz, 3));
+    $('vBig').classList.toggle('warnc', m.v_pu < 0.9);
+    $('fBig').classList.toggle('warnc', Math.abs(m.f_hz - 60) > 0.05);
+
+    // badges
+    const mode = $('bMode');
+    BL.setClass(mode, 'badge ' + (m.mode === 'ACTIVE' ? 'ok' : 'bad'));
+    BL.setText(mode.lastChild, m.mode);
+    const rt = $('bRt'), rs = m.rt_state || 'NORMAL';
+    BL.setClass(rt, 'badge ' + (rs === 'NORMAL' ? 'ok' : rs === 'STAGGER' ? 'info' : 'warn'));
+    BL.setText(rt.lastChild, rs);
+    const essb = $('bEss');
+    BL.setClass(essb, 'badge neutral');
+    BL.setText(essb.lastChild, Math.round(m.soc * 100) + '%  ' + (m.ess_mw >= 0 ? '+' : '−') + Math.abs(m.ess_mw).toFixed(1) + ' MW');
+
+    // oscillation
+    BL.setText($('oHz').firstChild, m.osc_hz > 0 ? BL.fmt.fix(m.osc_hz, 2) : '--');
+    BL.setText($('oAmp').firstChild, BL.fmt.fix(m.osc_amp_mw, 1));
+    const al = $('alarm');
+    BL.setClass(al, 'alarm' + (m.osc_alarm ? ' on' : ''));
+    BL.setText($('alarmTxt'), m.osc_alarm ? 'OSCILLATION ALARM' : 'NO SUSTAINED OSCILLATION');
+    BL.setText($('alarmVal'), m.osc_alarm ? BL.fmt.fix(m.osc_hz, 2) + ' Hz  /  ' + BL.fmt.fix(m.osc_amp_mw, 1) + ' MW' : '');
+
+    renderRacks(m.racks || []);
+    renderCounters(m);
+  }
+
+  function onSpectrum(m) {
+    const n = Math.min(200, m.amp.length);
+    spec.f0 = m.f0; spec.df = m.df;
+    for (let i = 0; i < n; i++) spec.target[i] = m.amp[i];
+  }
+
+  /* --------------------------------------------------------------------- racks */
+  const rackEls = {};
+  let rackKey = '';
+  const STATE_TXT = { busy: 'COMPUTING', filler: 'FILLER', idle: 'IDLE', ups: 'ON UPS', offline: 'OFFLINE' };
+  function renderRacks(list) {
+    const key = list.map(function (r) { return r.id; }).join(',');
+    const grid = $('rgrid');
+    if (key !== rackKey) {
+      rackKey = key;
+      grid.textContent = '';
+      for (const k in rackEls) delete rackEls[k];
+      if (!list.length) {
+        grid.innerHTML = '<div class="empty">Waiting for racks... open /rack.html on a phone</div>';
+      }
+      list.forEach(function (r) {
+        const d = document.createElement('div');
+        d.className = 'tile idle';
+        d.innerHTML = '<div class="lbl"></div><div><div class="st"><span></span><span class="src"></span></div><div class="dev"></div></div><div class="pw num"></div>';
+        grid.appendChild(d);
+        const st = d.children[1].children[0];
+        rackEls[r.id] = { el: d, src: st.children[1], lbl: d.children[0], st: st.children[0], dev: d.children[1].children[1], pw: d.children[2] };
+      });
+    }
+    const phones = list.filter(function (r) { return r.src === 'phone' && r.online; }).length;
+    BL.setText($('rCount'), '· ' + list.length + ' online' + (phones ? ' · ' + phones + ' phone' + (phones > 1 ? 's' : '') : ''));
+    list.forEach(function (r) {
+      const e = rackEls[r.id]; if (!e) return;
+      const st = !r.online ? 'offline' : r.on_ups ? 'ups' : r.busy ? 'busy' : r.filler > 0 ? 'filler' : 'idle';
+      BL.setClass(e.el, 'tile ' + st);
+      BL.setText(e.src, r.src === 'phone' ? 'PHONE' : r.src === 'gpu' ? 'GPU' : 'SIM');
+      BL.setText(e.lbl, r.label);
+      BL.setText(e.st, STATE_TXT[st]);
+      BL.setText(e.dev, (r.name || '') + (r.offset_ms > 0 ? ' · +' + r.offset_ms + ' ms' : ''));
+      BL.setHTML(e.pw, BL.fmt.fix(r.p_mw, 1) + '<small>MW</small>');
+    });
+  }
+
+  /* ------------------------------------------------------------------ counters */
+  function renderCounters(m) {
+    const c = m.counters || {};
+    BL.setHTML($('cSamples'), BL.fmt.int(c.samples) + '<span>/</span><em class="' + (c.lost > 0 ? 'bad' : '') + '">' + BL.fmt.int(c.lost) + '</em>');
+    BL.setHTML($('cTicks'), BL.fmt.int(c.ctl_ticks) + '<span>/</span><em class="' + (c.ctl_missed > 0 ? 'bad' : '') + '">' + BL.fmt.int(c.ctl_missed) + '</em>');
+    BL.setText($('cEvents'), BL.fmt.int(c.events));
+    renderSched(m);
+  }
+
+  const SCHED_ORDER = [['plant', 'ballast-plant'], ['rec', 'ballast-rec'], ['ctl', 'ballast-ctl'], ['ops', 'ballast-ops']];
+  function renderSched(m) {
+    const sc = m.sched || {};
+    BL.setHTML($('sched'), SCHED_ORDER.map(function (p) {
+      return '<div class="srow"><span>' + p[1] + '</span><b>' + (sc[p[0]] || '--') + '</b></div>';
+    }).join(''));
+    BL.setText($('cExec'), m.ctl_exec_us === undefined ? '--' : BL.fmt.fix(m.ctl_exec_us, 1));
+    BL.setText($('cWcet'), m.ctl_wcet_us === undefined ? '--' : BL.fmt.fix(m.ctl_wcet_us, 1));
+    const st = $('stressTag');
+    BL.setClass(st, 'stress' + (m.stress ? ' on' : ''));
+    BL.setText(st, m.stress ? 'STRESS ON (ops budget-capped)' : 'STRESS OFF');
+  }
+
+  /* -------------------------------------------------------------------- events */
+  function loadEvents() {
+    fetch('/events/').then(function (r) { return r.json(); }).then(function (list) {
+      list.slice(-8).forEach(function (e) { onEvent(e, false); });
+      renderEvents();
+    }).catch(function () { /* events endpoint optional */ });
+  }
+  function onEvent(e, live) {
+    if (events.some(function (x) { return x.id === e.id; })) return;
+    events.push({ id: e.id, kind: e.kind, detail: e.detail, at: live ? new Date() : null, isNew: !!live });
+    events.sort(function (a, b) { return a.id < b.id ? -1 : 1; });
+    if (live) renderEvents();
+  }
+  function renderEvents() {
+    const box = $('elist');
+    if (!events.length) { box.innerHTML = '<div class="eempty">No events recorded yet.</div>'; return; }
+    box.textContent = '';
+    events.slice(-6).reverse().forEach(function (e) {
+      const d = document.createElement('div');
+      d.className = 'erow' + (e.isNew ? ' new' : '');
+      e.isNew = false;
+      const k = ['SAG', 'FREQ', 'OSC'].indexOf(e.kind) >= 0 ? e.kind : 'OTHER';
+      d.innerHTML = '<div class="eid">' + e.id + (e.at ? '<br><span style="font-weight:500">' + BL.fmt.hms(e.at) + '</span>' : '') +
+        '</div><div><span class="pill ' + k + '">' + e.kind + '</span></div><div class="edet"></div>';
+      d.lastChild.textContent = e.detail;
+      box.appendChild(d);
+    });
+  }
+
+  /* -------------------------------------------------------------------- charts */
+  function axisLabel(ctx, txt, x, y, align, color) {
+    ctx.fillStyle = color || C.dim; ctx.textAlign = align || 'right'; ctx.textBaseline = 'middle';
+    ctx.fillText(txt, x, y);
+  }
+  function timeGrid(ctx, box, bottomLabels) {
+    ctx.font = '600 15px Inter, Segoe UI, sans-serif';
+    for (let s = 0; s <= SPAN; s += 10) {
+      const x = box.x + box.w * (1 - s / SPAN);
+      ctx.strokeStyle = C.grid; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(Math.round(x) + .5, box.y); ctx.lineTo(Math.round(x) + .5, box.y + box.h); ctx.stroke();
+      if (bottomLabels) axisLabel(ctx, s === 0 ? 'now' : '−' + s + 's', x, box.y + box.h + 16, s === 0 ? 'right' : 'center');
+    }
+  }
+  function hGrid(ctx, box, lo, hi, step, fmt, ymin, ymax) {
+    ctx.font = '600 15px Inter, Segoe UI, sans-serif';
+    for (let v = Math.ceil(lo / step - 1e-9) * step; v <= hi + 1e-9; v += step) {
+      const y = box.y + box.h - (v - ymin) / (ymax - ymin) * box.h;
+      ctx.strokeStyle = C.grid; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(box.x, Math.round(y) + .5); ctx.lineTo(box.x + box.w, Math.round(y) + .5); ctx.stroke();
+      axisLabel(ctx, fmt(v), box.x - 8, y);
+    }
+  }
+  function limitLine(ctx, box, v, ymin, ymax, color, label) {
+    const y = box.y + box.h - (v - ymin) / (ymax - ymin) * box.h;
+    ctx.save(); ctx.setLineDash([8, 6]); ctx.strokeStyle = color; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(box.x, y); ctx.lineTo(box.x + box.w, y); ctx.stroke(); ctx.restore();
+    if (label) { ctx.font = '700 13px Inter, Segoe UI, sans-serif'; ctx.fillStyle = color; ctx.textAlign = 'left'; ctx.textBaseline = 'bottom'; ctx.fillText(label, box.x + 6, y - 3); }
+  }
+  function rtShade(ctx, box, vbox, now) {
+    ctx.fillStyle = 'rgba(255,176,46,0.16)';
+    let x0 = null;
+    const spanMs = SPAN * 1000;
+    for (let k = 0; k < ts.n; k++) {
+      const i = ts.idx(k), on = ts.v[CH.RT][i] > 0.5;
+      const x = box.x + box.w * (1 - (now - ts.t[i]) / spanMs);
+      if (on && x0 === null) x0 = x;
+      if ((!on || k === ts.n - 1) && x0 !== null) { ctx.fillRect(Math.max(box.x, x0), vbox.y, Math.max(2, x - x0), vbox.h); x0 = null; }
+    }
+  }
+
+  function drawPower(now) {
+    const f = BL.fit($('cPower')), ctx = f.ctx, w = f.w, h = f.h;
+    ctx.clearRect(0, 0, w, h);
+    const L = 62, R = 12, T = 8, B = 26, gap = 22;
+    const essH = Math.round((h - T - B) * 0.25);
+    const pBox = { x: L, y: T, w: w - L - R, h: h - T - B - essH - gap };
+    const eBox = { x: L, y: pBox.y + pBox.h + gap, w: pBox.w, h: essH };
+    // y range from data (eased)
+    let lo = Infinity, hi = -Infinity;
+    for (let k = 0; k < ts.n; k++) {
+      const i = ts.idx(k); if (now - ts.t[i] > SPAN * 1000) continue;
+      const v = ts.v[CH.P][i]; if (v < lo) lo = v; if (v > hi) hi = v;
+    }
+    if (!isFinite(lo)) { lo = 0; hi = 100; }
+    const nr = BL.niceRange(Math.min(lo, hi - 20) - 3, hi + 3, 4);
+    view.p.lo += (nr.lo - view.p.lo) * 0.12; view.p.hi += (nr.hi - view.p.hi) * 0.12;
+    rtShade(ctx, pBox, { y: pBox.y, h: eBox.y + eBox.h - pBox.y }, now);
+    timeGrid(ctx, { x: pBox.x, w: pBox.w, y: pBox.y, h: pBox.h }, false);
+    hGrid(ctx, pBox, nr.lo, nr.hi, nr.step, function (v) { return Math.round(v); }, view.p.lo, view.p.hi);
+    BL.trace(ctx, ts, CH.P, pBox, { now: now, span: SPAN, ymin: view.p.lo, ymax: view.p.hi },
+      { color: C.cyan, width: 3, fill: 'rgba(63,184,255,0.10)' });
+    // ESS lane
+    timeGrid(ctx, eBox, true);
+    hGrid(ctx, eBox, -40, 40, 40, function (v) { return (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v); }, -40, 40);
+    ctx.strokeStyle = 'rgba(255,255,255,0.22)'; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(eBox.x, eBox.y + eBox.h / 2); ctx.lineTo(eBox.x + eBox.w, eBox.y + eBox.h / 2); ctx.stroke();
+    ctx.font = '700 13px Inter, Segoe UI, sans-serif'; ctx.fillStyle = C.violet; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+    ctx.fillText('ESS MW', eBox.x + 6, eBox.y + 3);
+    BL.trace(ctx, ts, CH.ESS, eBox, { now: now, span: SPAN, ymin: -40, ymax: 40 },
+      { color: C.violet, width: 2.5, fill: 'rgba(165,139,255,0.18)', fillTo: 0 });
+  }
+
+  function drawMini(canvasId, ch, o) {
+    const f = BL.fit($(canvasId)), ctx = f.ctx, w = f.w, h = f.h;
+    ctx.clearRect(0, 0, w, h);
+    const L = 62, R = 12, T = 8, B = 24;
+    const box = { x: L, y: T, w: w - L - R, h: h - T - B };
+    const r = o.range(now0);
+    timeGrid(ctx, box, true);
+    hGrid(ctx, box, r.tlo, r.thi, r.step, o.fmt, r.lo, r.hi);
+    o.limits.forEach(function (l) { limitLine(ctx, box, l.v, r.lo, r.hi, l.color, l.label); });
+    BL.trace(ctx, ts, ch, box, { now: now0, span: SPAN, ymin: r.lo, ymax: r.hi },
+      { color: o.color, width: 2.5, limits: o.trip });
+  }
+  let now0 = 0;
+  const vOpts = {
+    fmt: function (v) { return v.toFixed(1); }, color: C.green,
+    range: function () { return { lo: 0.4, hi: 1.1, tlo: 0.4, thi: 1.1, step: 0.2 }; },
+    limits: [{ v: 0.9, color: C.red, label: '0.90 pu' }, { v: 1.0, color: 'rgba(255,255,255,0.18)' }],
+    trip: { lo: 0.9, hi: 9, color: C.red },
+  };
+  const fOpts = {
+    fmt: function (v) { return v.toFixed(2); }, color: C.blue,
+    range: function (now) {
+      let lo = 59.9, hi = 60.1;
+      for (let k = 0; k < ts.n; k++) {
+        const i = ts.idx(k); if (now - ts.t[i] > SPAN * 1000) continue;
+        const v = ts.v[CH.F][i]; if (v < lo) lo = v; if (v > hi) hi = v;
+      }
+      const nr = BL.niceRange(lo - 0.01, hi + 0.01, 4);
+      view.f.lo += (nr.lo - view.f.lo) * 0.12; view.f.hi += (nr.hi - view.f.hi) * 0.12;
+      return { lo: view.f.lo, hi: view.f.hi, tlo: nr.lo, thi: nr.hi, step: nr.step };
+    },
+    limits: [{ v: 60.05, color: C.red, label: '60.05 Hz' }, { v: 59.95, color: C.red, label: '59.95 Hz' }, { v: 60.0, color: 'rgba(255,255,255,0.18)' }],
+    trip: { lo: 59.95, hi: 60.05, color: C.red },
+  };
+
+  function drawSpectrum() {
+    const f = BL.fit($('cSpec')), ctx = f.ctx, w = f.w, h = f.h;
+    ctx.clearRect(0, 0, w, h);
+    const L = 54, R = 10, T = 14, B = 26;
+    const box = { x: L, y: T, w: w - L - R, h: h - T - B };
+    const LMIN = 0.1, LMAX = 20, LR = Math.log(LMAX / LMIN);
+    const X = function (fr) { return box.x + box.w * Math.log(Math.max(fr, LMIN) / LMIN) / LR; };
+    let peak = 0;
+    for (let i = 0; i < 200; i++) {
+      spec.disp[i] += (spec.target[i] - spec.disp[i]) * 0.3;
+      if (spec.disp[i] > peak) peak = spec.disp[i];
+    }
+    const nr = BL.niceRange(0, Math.max(5, peak * 1.2), 4);
+    spec.ymax += (nr.hi - spec.ymax) * 0.12;
+    const ymax = spec.ymax;
+    ctx.font = '600 15px Inter, Segoe UI, sans-serif';
+    for (let v = 0; v <= nr.hi + 1e-9; v += nr.step) {
+      const y = box.y + box.h - v / ymax * box.h; if (y < box.y - 1) break;
+      ctx.strokeStyle = C.grid; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(box.x, Math.round(y) + .5); ctx.lineTo(box.x + box.w, Math.round(y) + .5); ctx.stroke();
+      axisLabel(ctx, String(Math.round(v * 10) / 10), box.x - 8, y);
+    }
+    [0.1, 0.2, 0.5, 1, 2, 5, 10, 20].forEach(function (fr) {
+      const x = X(fr);
+      ctx.strokeStyle = C.grid; ctx.beginPath(); ctx.moveTo(Math.round(x) + .5, box.y); ctx.lineTo(Math.round(x) + .5, box.y + box.h); ctx.stroke();
+      axisLabel(ctx, String(fr), Math.min(x, box.x + box.w - 10), box.y + box.h + 15, 'center');
+    });
+    axisLabel(ctx, 'Hz', box.x + box.w, box.y + box.h + 15, 'right', C.faint);
+    const m = S.tel, dom = m ? m.osc_hz : 0, alarm = m && m.osc_alarm;
+    for (let i = 0; i < 200; i++) {
+      const f0 = spec.f0 + i * spec.df;
+      const x0 = X(f0 - spec.df / 2), x1 = X(f0 + spec.df / 2);
+      const a = Math.min(spec.disp[i], ymax), bh = a / ymax * box.h;
+      if (bh < 0.5) continue;
+      const isDom = dom > 0 && Math.abs(f0 - dom) <= spec.df * 1.05;
+      ctx.fillStyle = isDom ? (alarm ? C.red : C.amber) : C.cyan;
+      const bw = Math.max(1, x1 - x0 - (x1 - x0 > 5 ? 1.5 : 0));
+      ctx.fillRect(x0, box.y + box.h - bh, bw, bh);
+    }
+    if (dom > 0.1 && m) {            // dominant-mode marker
+      const x = X(dom);
+      ctx.save(); ctx.setLineDash([4, 4]); ctx.strokeStyle = alarm ? C.red : C.amber; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.moveTo(x, box.y); ctx.lineTo(x, box.y + box.h); ctx.stroke(); ctx.restore();
+      ctx.font = '700 17px Inter, Segoe UI, sans-serif';
+      ctx.fillStyle = alarm ? C.red : C.amber; ctx.textAlign = x > box.x + box.w - 90 ? 'right' : 'left'; ctx.textBaseline = 'top';
+      ctx.fillText(dom.toFixed(2) + ' Hz', x + (x > box.x + box.w - 90 ? -6 : 6), box.y + 2);
+    }
+    ctx.font = '700 13px Inter, Segoe UI, sans-serif'; ctx.fillStyle = C.faint; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+    ctx.fillText('MW', box.x + 4, box.y - 12);
+  }
+
+  /* ----------------------------------------------------------------- main loop */
+  let lastDraw = 0;
+  function frame(t) {
+    requestAnimationFrame(frame);
+    if (t - lastDraw < 28) return;           // ~30 fps is plenty and kind to TV browsers
+    lastDraw = t;
+    now0 = performance.now();
+    drawPower(now0);
+    drawMini('cVolt', CH.V, vOpts);
+    drawMini('cFreq', CH.F, fOpts);
+    drawSpectrum();
+  }
+  requestAnimationFrame(frame);
+
+  setInterval(function () { BL.setText($('clock'), BL.fmt.hms(new Date())); }, 500);
+  window.BallastWall = { conn: conn };     // handy for debugging in the console
+})();
