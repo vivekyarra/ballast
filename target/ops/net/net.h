@@ -43,7 +43,7 @@ void bl_jw_obj_begin(bl_jw_t *w); void bl_jw_obj_end(bl_jw_t *w);
 void bl_jw_arr_begin(bl_jw_t *w, const char *key);  /* key NULL: array as array element / top level */
 void bl_jw_arr_end(bl_jw_t *w);
 void bl_jw_key_str(bl_jw_t *w, const char *key, const char *v);
-void bl_jw_key_num(bl_jw_t *w, const char *key, double v);   /* %.6g; NaN/inf -> null */
+void bl_jw_key_num(bl_jw_t *w, const char *key, double v);   /* integers exact, |v| >= 1e5 %.15g, else %.6g; NaN/inf -> null */
 void bl_jw_key_bool(bl_jw_t *w, const char *key, int v);
 void bl_jw_num(bl_jw_t *w, double v);                        /* array element */
 void bl_jw_obj_in_arr_begin(bl_jw_t *w);                     /* object as array element */

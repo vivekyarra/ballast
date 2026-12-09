@@ -76,7 +76,14 @@ int main(int argc, char **argv)
     const int dec = (int)(BL_FS_HZ / BL_PWR_FS_HZ);
 
     double t0 = bl_now_s();
-    double next = t0;
+    if (bl_shm_reattached) {   /* restarted under SLM: continue the sample stream where it stopped */
+        idx = atomic_load(&s->w_head);
+        t0 -= (double)idx / fs;
+        last_cmd_seq = atomic_load(&s->cmd_plant.seq);
+        soc = s->soc;
+        fprintf(stderr, "ballast-plant: resuming at sample %llu\n", (unsigned long long)idx);
+    }
+    double next = bl_now_s();
     fprintf(stderr, "ballast-plant: running (fs=%u Hz)\n", BL_FS_HZ);
 
     while (g_run) {

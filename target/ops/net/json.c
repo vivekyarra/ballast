@@ -62,7 +62,12 @@ static void jw_string(bl_jw_t *w, const char *s) {
 static void jw_number(bl_jw_t *w, double v) {
   char t[40];
   if (!isfinite(v)) { jw_puts(w, "null"); return; }
-  snprintf(t, sizeof t, "%.6g", v);
+  /* integers (counters, epoch ms) exactly; other large values (timestamps) with full
+     precision; small physical values compactly. %.6g alone rounded 2,402,327 samples to
+     2,402,320 and an epoch-ms timestamp by up to an hour. */
+  if (fabs(v) < 9007199254740992.0 && v == floor(v)) snprintf(t, sizeof t, "%.0f", v);
+  else if (fabs(v) >= 1e5) snprintf(t, sizeof t, "%.15g", v);
+  else snprintf(t, sizeof t, "%.6g", v);
   jw_puts(w, t);
 }
 static void jw_key(bl_jw_t *w, const char *key) {

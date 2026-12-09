@@ -8,6 +8,7 @@ PORT=${1:-8080}; SIMS=${2:-5}
 pkill -f "$BIN/ballast-" 2>/dev/null; sleep 0.5
 export BALLAST_EVENTS=/tmp/ballast/events
 rm -rf /tmp/ballast; mkdir -p /tmp/ballast
+rm -f /dev/shm/ballast                        # fresh run: the plant re-attaches to a valid old segment otherwise
 "$BIN/ballast-plant" > /tmp/ballast/plant.log 2>&1 &
 sleep 0.5
 "$BIN/ballast-rec"   > /tmp/ballast/rec.log 2>&1 &

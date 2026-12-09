@@ -68,7 +68,7 @@
       <section class="panel" id="pEvents">
         <div class="evwrap">
           <div class="evmain">
-            <div class="phead"><h2>Event recorder (COMTRADE)</h2></div>
+            <div class="phead"><h2>Event recorder (COMTRADE)</h2><span class="phint num" id="cEvents"></span></div>
             <div class="elist" id="elist"><div class="eempty">No events recorded yet.</div></div>
           </div>
           <div class="join" id="join">
@@ -81,13 +81,14 @@
       <section class="panel" id="pCount">
         <div class="phead"><h2>Recorder &amp; controller health</h2></div>
         <div class="cstrip">
-          <div class="card"><label>Samples recorded / lost</label><b class="num" id="cSamples">--</b></div>
-          <div class="card"><label>Control ticks / missed</label><b class="num" id="cTicks">--</b></div>
-          <div class="card"><label>Events</label><b class="num" id="cEvents">--</b></div>
+          <div class="card"><label>Samples</label><b class="num" id="cSamples">--</b><small>recorded, 4,800/s</small></div>
+          <div class="card good" id="cLostCard"><label>Lost</label><b class="num" id="cLost">--</b><small>samples, since start</small></div>
+          <div class="card" id="cOnTimeCard"><label>On time</label><b class="num"><span id="cOnTime">--</span><i>%</i></b><small>1 kHz loop, last 10 s</small></div>
+          <div class="card" id="cMissedCard"><label>Missed</label><b class="num" id="cMissed">--</b><small id="cTicksTot"></small></div>
         </div>
         <div class="phead" style="margin-top:10px"><h2>Real-time isolation</h2><div class="grow"></div><span class="stress" id="stressTag">STRESS OFF</span></div>
         <div class="sched" id="sched"></div>
-        <div class="ctlloop">Control loop: exec <b class="num" id="cExec">--</b> &micro;s avg / <b class="num" id="cWcet">--</b> &micro;s worst</div>
+        <div class="ctlloop">Control loop execution: <b class="num" id="cExec">--</b> &micro;s average, <b class="num" id="cWcet">--</b> &micro;s worst <span id="cWcetNote"></span></div>
       </section>
     </div>
   </div>

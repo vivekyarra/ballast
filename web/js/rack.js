@@ -39,7 +39,7 @@
     BL.setText($('vOff'), Math.round(R.offset) + ' ms');
     BL.setText($('vDev'), NAME);
     BL.setText($('vLock'), R.lockMsg);
-    try { document.title = R.label + ' - Ballast'; } catch (e) { /* ignore */ }
+    try { document.title = (R.label === 'RACK--' ? 'Rack' : R.label) + ' - Ballast'; } catch (e) { /* ignore */ }
   }
 
   /* ----------------------------------------------------------------- engine */
@@ -155,9 +155,9 @@
       if ('wakeLock' in navigator) {
         R.lock = await navigator.wakeLock.request('screen');
         R.lock.addEventListener('release', function () { R.lock = null; render(); });
-        R.lockMsg = 'Screen lock: on';
-      } else { R.lockMsg = 'Screen lock: n/a (disable auto-lock)'; }
-    } catch (e) { R.lockMsg = 'Screen lock: denied'; }
+        R.lockMsg = 'Screen stays awake';
+      } else { R.lockMsg = 'Turn off auto-lock to keep the screen awake'; }
+    } catch (e) { R.lockMsg = 'Turn off auto-lock to keep the screen awake'; }
     render();
   }
   document.addEventListener('visibilitychange', function () {

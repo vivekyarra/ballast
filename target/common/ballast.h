@@ -10,7 +10,7 @@
 
 #define BL_SHM_NAME        "/ballast"
 #define BL_MAGIC           0x42414C4Cu /* "BALL" */
-#define BL_VERSION         1u
+#define BL_VERSION         2u
 
 #define BL_F_NOM_HZ        60.0
 #define BL_FS_HZ           4800u              /* 80 samples per 60 Hz cycle */
@@ -93,6 +93,7 @@ typedef struct {
     _Atomic uint32_t spectrum_seq;
     /* counters */
     _Atomic uint64_t rec_samples, rec_lost, rec_events;
+    _Atomic uint64_t rec_rd;                /* recorder read position: a restarted recorder resumes here */
     _Atomic uint64_t ctl_ticks, ctl_missed;
     float    ctl_exec_us, ctl_wcet_us;      /* CPU time per control tick (thread clock) */
     /* control-loop wake-up lateness histogram: <50,<100,<250,<500,<1000,<5000,>=5000 us */
@@ -108,13 +109,14 @@ typedef struct {
     char     sched_desc[4][48];             /* plant, rec, ctl, ops */
     /* command mailbox (ops -> ctl/plant) */
     bl_cmd_t cmd_ctl, cmd_plant;
-    /* process ids, for QNX pulses */
+    /* process ids (status display); chid_* are unused, kept for layout compatibility */
     int32_t pid_plant, pid_rec, pid_ctl, pid_ops;
     int32_t chid_rec, chid_ctl;
 } bl_shm_t;
 
 /* shm helpers (target/common/shm.c) */
 bl_shm_t *bl_shm_open(int create);
+extern int bl_shm_reattached;            /* bl_shm_open(1) kept an existing valid segment */
 void      bl_shm_close(bl_shm_t *s);
 double    bl_now_s(void);                 /* CLOCK_MONOTONIC seconds */
 void      bl_sleep_until(double t_s);     /* absolute CLOCK_MONOTONIC sleep */

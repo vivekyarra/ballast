@@ -60,8 +60,10 @@ def main():
             print(f"\nCOMMISSIONING {m['verdict']}")
             ok = True
             for r in m["results"]:
-                mark = "PASS" if r["pass"] else "FAIL"
+                mark = "N/A " if r.get("na") else "PASS" if r["pass"] else "FAIL"
                 print(f"  {r['id']}  {mark}  {r['name']}: {r['measured']}  (limit {r['limit']})")
+                if r.get("na"):
+                    continue
                 if (REQ is None or r["id"] in REQ) and not r["pass"]:
                     ok = False
             print("  evidence:", ", ".join(m.get("evidence", [])))

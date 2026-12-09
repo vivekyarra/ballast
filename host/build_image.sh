@@ -49,7 +49,7 @@ fi
 # <SLM:repair>restart</SLM:repair>: kill the gateway and SLM brings it back while the
 # recorder and controller keep running. BALLAST_SLM=0 falls back to the shell script.
 SLM="${BALLAST_SLM:-1}"
-TICK="${BALLAST_TICK:-sleep}"
+TICK="${BALLAST_TICK:-pulse}"
 B=/system/opt/ballast/bin
 if [ "$SLM" = 1 ]; then
   cat > local/snippets/slm.custom <<EOF

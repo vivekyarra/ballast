@@ -23,7 +23,7 @@
     <div class="commtop">
       <div class="ctext">
         <h3>Grid-interface commissioning test</h3>
-        <p id="commHint">Automated test, about 2.5 minutes: baseline and grid fault with Ballast OFF, then the same with Ballast ON, then a gateway stress test, then a verdict with COMTRADE evidence.</p>
+        <p id="commHint">Automated test, about 2 minutes: baseline and grid fault with Ballast OFF, then the same with Ballast ON, then gateway stress on its own core and on the controller's core, then a verdict with COMTRADE evidence.</p>
       </div>
       <button class="btn run" id="bRun">&#9654; RUN COMMISSIONING TEST</button>
       <button class="btn stop" id="bStop" disabled>&#9632; STOP</button>
@@ -69,7 +69,7 @@
     </section>
 
     <section class="ccard">
-      <div class="switch"><span>Stress OPS<br><small class="hint" style="margin:0">Floods ballast-ops; its budget cap keeps rec/ctl unaffected</small></span><button class="tog" id="tStress" aria-label="Stress OPS"></button></div>
+      <div class="switch"><span>Stress the gateway<br><small class="hint" style="margin:0">Floods the web gateway. Its CPU budget is capped, so recording and control are unaffected.</small></span><button class="tog" id="tStress" aria-label="Stress the gateway"></button></div>
     </section>
 
     <section class="ccard">

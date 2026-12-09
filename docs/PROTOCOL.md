@@ -11,7 +11,11 @@ This file is the contract between components. Change it only together with every
 | `ballast-ctl` | Oscillation detector, damping (power floor, stagger, ESS), ride-through supervisor | 1 kHz control tick | **Hard real-time** |
 | `ballast-ops` | HTTP + WebSocket gateway: serves `web/`, fleet coordinator (phone racks + simulated racks), UI telemetry, operator commands, event files | soft (20 Hz UI) | Best effort, capped |
 
-Shared state lives in one POSIX shared-memory object, `/ballast` (`target/common/ballast.h`). Commands flow UI → ops → shm mailbox → ctl/plant. On QNX, the writers also send a **pulse** to wake the readers; on Linux, readers poll.
+Shared state (the 4,800 samples/s ring, rack actuation, counters) lives in one POSIX shared-memory object, `/ballast` (`target/common/ballast.h`). Its readers poll it on their own periodic ticks; there are no wake-up pulses.
+
+**Commands (control plane).** UI → `ballast-ops` (or `echo ACTIVE > /dev/ballast/mode` → `ballast-dev`) → `MsgSend()` to the name `ballast-ctl` (`name_attach`, message type `0x0400`, `target/common/ctlmsg.c`). The controller's command thread runs at the sender's priority (priority inheritance), validates the command, applies mode changes itself and forwards fault-injection commands to `ballast-plant` through the plant's shm mailbox (`cmd_plant`, polled every 1 ms). When a client process dies the controller receives `_PULSE_CODE_DISCONNECT`. Off QNX (development builds), `bl_ctl_command()` falls back to writing the shm mailboxes directly.
+
+**Restarts.** `ballast-plant` creates `/ballast`; if SLM restarts it while the other processes run, it re-attaches to the existing segment without clearing it and continues the sample index where it stopped.
 
 ## Electrical conventions
 - Nominal: 60 Hz, 230 kV line-to-line at the PCC, values reported in **per unit** (`v_pu`) and **MW**.
@@ -92,7 +96,7 @@ IEEE C37.111-2013, ASCII `.dat`. Analog channels: VA, VB, VC (kV), IA, IB, IC (k
 Start it from the console (`{"t":"commission","action":"start"}`, stop with `"action":"stop"`) or on QNX with
 `echo start > /dev/ballast/commission`. While running, manual `set_mode`/`inject`/`stress` commands are ignored.
 
-Phases: 1 Baseline, Ballast OFF (25 s) · 2 Grid fault, Ballast OFF (12 s) · 3 Ballast ON (30 s) · 4 Grid fault, Ballast ON (12 s) · 5 Stress the gateway (15 s) · 6 Verdict (5 s).
+Phases: 1 Baseline, Ballast OFF (25 s) · 2 Grid fault, Ballast OFF (12 s) · 3 Ballast ON (30 s) · 4 Grid fault, Ballast ON (12 s) · 5 Stress the gateway (24 s: 12 s on the gateway core, then 12 s on the controller's core) · 6 Verdict (5 s).
 
 Server → `/ws/ui`, about 2 Hz while running:
 ```json
@@ -105,7 +109,7 @@ When finished (also written to `<events>/commissioning.json`, served at `GET /co
  "note":"Example limits for demonstration; set per interconnection agreement. Grid is simulated.",
  "evidence":["/events/EV0001.cfg","/events/EV0002.cfg"]}
 ```
-Criteria: C1 oscillation (Ballast ON) ≤ 5 MW · C2 0 racks lost on a 0.7 pu / 300 ms sag · C3 99th-percentile ramp over 50 ms spans (Ballast ON, steady window) ≤ 150 MW/s, peak also reported · C4 0 samples lost and faults recorded · C5 control loop isolated from gateway stress: on-time ticks during stress (skipped ticks count as missed) ≥ same-mode baseline (last 15 s of phase 3) − 5 points · C6 gateway priority escalation refused.
+Criteria: C1 oscillation (Ballast ON) ≤ 5 MW · C2 0 racks lost on a 0.7 pu / 300 ms sag · C3 99th-percentile ramp over 50 ms spans (Ballast ON, steady window) ≤ 150 MW/s, peak also reported · C4 0 samples lost and faults recorded · C5 1 kHz control loop meets its deadlines under gateway stress: on-time ticks (skipped ticks count as missed) ≥ 90%, and ≥ same-mode baseline (last 15 s of phase 3) − 5 points, in two windows: stress on the gateway core, and stress moved onto the controller's own core (the FIFO 90 loop must preempt it) · C6 gateway priority escalation refused, with the real error reported. C5 and C6 test QNX mechanisms; on any other OS they are reported as N/A and are not part of the verdict.
 
 Additional telemetry fields: `ramp_mw_s` (max |dP/dt| over the last second, 50 ms span), `score` (`{"bypass":{...},"active":{...}}` with `osc_mw`, `racks_dropped`, `ramp_mw_s`, null until measured), `commissioning` (bool), `escalation` (`untested`|`refused`|`ALLOWED`). GPU racks: `racks[].gpu_w` (measured watts). Rack hello may carry `"src":"gpu","rated_w":W,"idle_w":W`, followed by `{"t":"power","w":W}` messages.
 

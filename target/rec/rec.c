@@ -198,7 +198,13 @@ int main(void)
     bl_rt_fifo("ballast-rec/capture", 100, 0x2);    /* CPU 1 */
     bl_rt_describe(S->sched_desc[1], sizeof S->sched_desc[1]);
 
-    uint64_t rd = atomic_load(&S->w_head);
+    /* Resume where the previous recorder instance stopped (SLM restart), so samples written
+       while it was down are consumed now or, if already overwritten, counted as lost below.
+       A fresh segment has rec_rd == 0 and starts at the current head. */
+    uint64_t rd = atomic_load(&S->rec_rd);
+    if (rd == 0 || rd > atomic_load(&S->w_head)) rd = atomic_load(&S->w_head);
+    else fprintf(stderr, "ballast-rec: resuming at sample %llu (%llu behind the head)\n",
+                 (unsigned long long)rd, (unsigned long long)(atomic_load(&S->w_head) - rd));
     double last_trig_t = -1e9;
     uint32_t prev_alarm = 0;
     int prev_ups = 0;
@@ -211,6 +217,11 @@ int main(void)
         next += 0.001;
         bl_sleep_until(next);
         uint64_t wh = atomic_load_explicit(&S->w_head, memory_order_acquire);
+        if (wh < rd) {                                       /* head moved back: never underflow */
+            fprintf(stderr, "ballast-rec: write head moved back (%llu -> %llu), resynchronising\n",
+                    (unsigned long long)rd, (unsigned long long)wh);
+            rd = wh;
+        }
         if (wh - rd > BL_RING_SAMPLES - BL_FS_HZ) {          /* fell behind: samples overwritten */
             uint64_t lost = wh - rd - (BL_RING_SAMPLES - BL_FS_HZ);
             atomic_fetch_add(&S->rec_lost, lost);
@@ -253,6 +264,7 @@ int main(void)
                 pthread_mutex_unlock(&q_mx);
             }
         }
+        atomic_store_explicit(&S->rec_rd, rd, memory_order_release);
         prev_alarm = alarm;
     }
     pthread_cond_signal(&q_cv);

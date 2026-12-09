@@ -99,9 +99,9 @@ body.commissioning #pSpec { flex: 1; } body.commissioning #pEvents { flex: 1.15;
   justify-content: space-between; min-width: 0; position: relative; overflow: hidden; transition: background .12s, border-color .12s; }
 .tile .lbl { font-size: 23px; font-weight: 800; letter-spacing: .03em; }
 .tile .st { display: flex; justify-content: space-between; align-items: center; }
-.tile .src { font-size: 10px; font-weight: 800; letter-spacing: .1em; color: var(--dim);
+.tile .src { flex-shrink: 0; font-size: 10px; font-weight: 800; letter-spacing: .1em; color: var(--dim);
   border: 1px solid var(--line-2); border-radius: 3px; padding: 0 4px; }
-.tile .st { font-size: 14px; font-weight: 800; letter-spacing: .14em; color: var(--dim); }
+.tile .st { font-size: 14px; font-weight: 800; letter-spacing: .06em; gap: 6px; color: var(--dim); }
 .tile .dev { font-size: 13px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tile .pw { font-size: 24px; font-weight: 700; font-family: var(--mono); }
 .tile .pw small { font-size: 13px; color: var(--dim); font-family: var(--font); margin-left: 3px; }
@@ -299,6 +299,7 @@ body.commissioning .tile .lbl { font-size: 20px; } body.commissioning .tile .pw 
 .cert-table .mark { width: 66px; font-size: 40px; font-weight: 900; text-align: center; }
 .cert-table tr.ok .mark { color: var(--green); } .cert-table tr.no .mark { color: var(--red); }
 .cert-table tr.no { background: rgba(255,77,94,.08); }
+.cert-table tr.na { opacity: .55; } .cert-table tr.na .mark { color: var(--dim, #8a94a6); }
 .cert-table .cid { width: 70px; font-family: var(--mono); color: var(--dim); font-weight: 700; }
 .cert-table .cname { font-weight: 700; }
 .cert-table .clim, .cert-table .cmeas { font-family: var(--mono); font-size: 24px; }
@@ -358,3 +359,69 @@ body.commissioning .tile .lbl { font-size: 20px; } body.commissioning .tile .pw 
   .chdr .badge { min-width: 84px; padding: 3px 8px; } .chdr .badge b { font-size: 16px; }
   .chdr .ttl { font-size: 18px; }
 }
+
+/* ---- wall polish (UI audit) ---------------------------------------------------- */
+/* health: four tiles, one number each */
+.cstrip { grid-template-columns: repeat(4, 1fr); }
+.card { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.card label { font-size: 11px; letter-spacing: .1em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.card b { font-size: 24px; line-height: 1.1; }
+.card b i { font-style: normal; font-size: 15px; color: var(--dim); margin-left: 2px; }
+.card small { font-size: 11.5px; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.card.good b { color: var(--green); } .card.warn b { color: var(--amber); } .card.bad b { color: var(--red); }
+.card.bad { border-color: rgba(255,77,94,.5); }
+body.commissioning #pCount .card b { font-size: 20px; }
+.ctlloop b.warn { color: var(--amber); }
+.ctlloop span { font-size: 13px; color: var(--faint); }
+.phint { font-size: 14px; color: var(--faint); font-weight: 600; }
+
+/* spectrum: compact stats, the chart gets the height; the alarm bar already says it */
+#pSpec .specstats { gap: 28px; margin-top: 2px; }
+#pSpec .stat { display: flex; align-items: baseline; gap: 10px; }
+#pSpec .stat label { font-size: 12px; }
+#pSpec .stat b { font-size: 30px; }
+#pSpec .stat b small { font-size: 16px; }
+#alarmVal { display: none; }
+#pSpec .chart { min-height: 150px; }
+
+/* rack tiles: label and source tag share the header row, nothing clips */
+.tile .thead { display: flex; justify-content: space-between; align-items: center; gap: 6px; min-width: 0; }
+.tile .thead .lbl { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tile .st { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; letter-spacing: .06em; }
+
+/* join card: URL breaks at separators, the local-only hint sits on its own line */
+.joinurl { word-break: normal; overflow-wrap: anywhere; font-size: 12px; }
+.join.local .joinurl::after { content: "Open the wall via the laptop's LAN IP so phones can join"; display: block;
+  margin-top: 4px; font-size: 11.5px; line-height: 1.3; overflow-wrap: normal; }
+.tile .tfoot { display: flex; justify-content: space-between; align-items: flex-end; gap: 6px; }
+.tile .tfoot .src { margin-bottom: 4px; }
+.card b span { color: inherit; margin: 0; }
+
+/* console: in portrait the commissioning card stacks; the run button never wraps */
+.btn.run, .btn.stop { white-space: nowrap; }
+@media (max-width: 1000px) {
+  .commtop .ctext { flex: 1 1 100%; }
+  .commtop .btn.run { flex: 1 1 auto; min-width: 0; }
+  .commtop .btn.stop { flex: 0 0 auto; }
+}
+@media (max-width: 480px) {
+  .btn.run { font-size: 18px; padding: 0 14px; } .btn.stop { min-width: 96px; font-size: 16px; }
+}
+
+/* stress tag: one line, never over the heading */
+.stress { white-space: nowrap; font-size: 12.5px; letter-spacing: .08em; }
+/* commissioning layout: the alarm bar carries the numbers, the plot keeps its axes */
+body.commissioning #pSpec .specstats { display: none; }
+body.commissioning #alarmVal { display: inline; }
+body.commissioning #pSpec .chart { min-height: 130px; }
+body.commissioning #pSpec { flex: 1.1; }
+/* rack footer tag fits next to the power value */
+.tile .tfoot .src { font-size: 9px; letter-spacing: .06em; padding: 0 3px; }
+.tile .tfoot .pw { white-space: nowrap; }
+.tile .pw small { margin-left: 2px; }
+/* certificate: scope note in body text, measured column gets the room */
+.cert-table td.cname { width: 30%; } .cert-table td.clim { width: 22%; } .cert-table td.cmeas { width: 38%; }
+.cert-scope { font-size: 14px; color: var(--amber); margin-top: 4px; font-family: var(--font); }
+.stress { font-size: 11.5px; letter-spacing: .06em; }
+.srow span em { font-style: normal; font-size: 12px; font-weight: 800; letter-spacing: .06em; margin-left: 10px; padding: 0 6px; border-radius: 3px; }
+.srow span em.ok { color: #b8ffd8; background: #0d5a33; } .srow span em.bad { color: #fff; background: #7a1a26; }

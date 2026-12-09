@@ -9,27 +9,48 @@
 #include <errno.h>
 #include <unistd.h>
 
+int bl_shm_reattached = 0;
+
+/* create=1 (ballast-plant only): create the segment or, if a valid one already exists
+ * (the plant was restarted by SLM while the recorder, controller and gateway kept running),
+ * re-attach to it WITHOUT clearing it, so live readers never see their state wiped. */
 bl_shm_t *bl_shm_open(int create)
 {
-    int flags = O_RDWR | (create ? O_CREAT : 0);
-    int fd = shm_open(BL_SHM_NAME, flags, 0660);
+    int fresh = 0, fd;
+    bl_shm_reattached = 0;
+    if (create) {
+        fd = shm_open(BL_SHM_NAME, O_RDWR | O_CREAT | O_EXCL, 0660);
+        if (fd >= 0) fresh = 1;
+        else if (errno == EEXIST) fd = shm_open(BL_SHM_NAME, O_RDWR, 0660);
+    } else {
+        fd = shm_open(BL_SHM_NAME, O_RDWR, 0660);
+    }
     if (fd < 0) { perror("shm_open " BL_SHM_NAME); return NULL; }
-    if (create && ftruncate(fd, (off_t)sizeof(bl_shm_t)) < 0) {
-        perror("ftruncate"); close(fd); return NULL;
+    if (create) {
+        struct stat st;
+        if (fstat(fd, &st) < 0 || (size_t)st.st_size != sizeof(bl_shm_t)) {
+            if (ftruncate(fd, (off_t)sizeof(bl_shm_t)) < 0) { perror("ftruncate"); close(fd); return NULL; }
+            fresh = 1;
+        }
     }
     void *p = mmap(NULL, sizeof(bl_shm_t), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     close(fd);
     if (p == MAP_FAILED) { perror("mmap"); return NULL; }
     bl_shm_t *s = p;
-    if (create) {
+    int valid = s->magic == BL_MAGIC && s->version == BL_VERSION;
+    if (create && !fresh && valid) {
+        bl_shm_reattached = 1;
+        fprintf(stderr, "ballast: re-attached to existing /ballast (state kept for live readers)\n");
+    } else if (create) {
         memset(s, 0, sizeof *s);
-        s->magic = BL_MAGIC;
         s->version = BL_VERSION;
         atomic_store(&s->mode, BL_MODE_BYPASS);
         s->soc = 0.6f;
         for (int i = 0; i < BL_MAX_RACKS; i++)
             snprintf(s->racks[i].label, sizeof s->racks[i].label, "RACK-%02d", i);
-    } else if (s->magic != BL_MAGIC || s->version != BL_VERSION) {
+        atomic_thread_fence(memory_order_release);
+        s->magic = BL_MAGIC;                     /* last: readers check it */
+    } else if (!valid) {
         fprintf(stderr, "ballast: shared memory not initialised (start ballast-plant first)\n");
         munmap(p, sizeof(bl_shm_t));
         return NULL;

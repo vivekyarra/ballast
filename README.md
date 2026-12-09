@@ -11,24 +11,24 @@ NERC's May 2026 alert asks utilities to establish a **commissioning process** fo
 
 | | Criterion (example limits) | Measured on QNX 8.0 | |
 |---|---|---|---|
-| C1 | Forced oscillation, Ballast ON ≤ 5 MW | 0.6 MW (OFF: 27.2 MW, −98%) | PASS |
+| C1 | Forced oscillation, Ballast ON ≤ 5 MW | 0.5 MW (OFF: 27.2 MW, −98%) | PASS |
 | C2 | Ride-through, 0.7 pu sag for 300 ms: 0 racks lost | 0 of 5 (OFF: 5 of 5) | PASS |
-| C3 | Ramp rate (99th percentile of 50 ms spans), Ballast ON ≤ 150 MW/s | P99 103 MW/s, peak 129 (OFF: P99 823, peak 854) | PASS |
-| C4 | Disturbance recording: 0 samples lost, faults recorded | 0 lost of 687,408; COMTRADE records written | PASS |
-| C5 | 1 kHz control loop isolated from gateway stress: on-time ticks under stress ≥ same-mode baseline − 5 points (skipped ticks count as missed) | 33.8% under stress vs 29.0% baseline | PASS |
-| C6 | Gateway priority escalation refused | refused (EPERM) | PASS |
+| C3 | Ramp rate (99th percentile of 50 ms spans), Ballast ON ≤ 150 MW/s | P99 63 MW/s, peak 69 (OFF: P99 823, peak 849) | PASS |
+| C4 | Disturbance recording: 0 samples lost, faults recorded | 0 lost of 598,012; 3 COMTRADE records | PASS |
+| C5 | 1 kHz control loop meets its deadlines under gateway stress: ≥ 90% of ticks on time **and** ≥ same-mode baseline − 5 points (skipped ticks count as missed), with the stress first on the gateway's core, then moved onto the controller's own core | 98.4% (gateway core), 99.8% (controller's core); baseline 99.8% | PASS |
+| C6 | Gateway priority escalation refused | refused (Operation not permitted) | PASS |
 
-Repeated runs on QNX 8.0 (QEMU/KVM under WSL2) passed; see [Timing under nested virtualization](#timing-under-nested-virtualization) for the margins.
+One certificate (run 1 of 2 on the final build; run 2: C1 0.4 MW, C3 P99 63 MW/s, C5 99.5% / 100.0%, 0 of 1,142,798 samples lost). Both on QNX 8.0 in QEMU/KVM under WSL2, with the laptop otherwise idle. C5 can fail: with seven other VMs loading the same laptop it did (90.7% under stress vs 98.0% baseline). See [Timing](#timing).
 
-### Why QNX, and not real-time Linux
+### Why QNX
 Ballast is built from QNX mechanisms, not just POSIX real-time calls:
 - **Control plane over native message passing with priority inheritance.** Operator commands (mode, fault injection) go to the controller with `MsgSend()` to the name `ballast-ctl`. The controller's command thread runs at the **sender's** priority, so a command from the best-effort gateway is handled at priority 10 and can never preempt the priority-90 control loop. `/dev/ballast/status` shows the inherited priority.
 - **Instant failure notice.** When the gateway dies, the kernel delivers a `_PULSE_CODE_DISCONNECT` pulse to the controller, which logs it and keeps controlling. The data plane (1 kHz rack actuation) stays in shared memory, where it belongs.
-- **SLM supervision.** Every Ballast process is an SLM component with dependencies and `<SLM:repair>restart</SLM:repair>`: kill the gateway and SLM restarts it while the recorder and controller run on.
+- **SLM supervision.** Every Ballast process is an SLM component with dependencies and `<SLM:repair>restart</SLM:repair>`: kill the gateway and SLM restarts it while the recorder and controller run on. Kill the plant, which owns the shared memory, and SLM restarts it and its dependents: the plant re-attaches to the existing segment instead of clearing it, the recorder resumes from its last read position, and no sample is lost.
 - **A resource manager**: Ballast is a set of files (`/dev/ballast/{status,events,racks,mode,commission}`); `cat` and `echo` work, and the resource-manager framework enforces root-only control files.
 - **CPU runmasks, `SCHED_SPORADIC` budgets and `procmgr_ability()`**: critical threads own cores 0–2 at priorities 80–100; the gateway runs on core 3 under a sporadic budget and has locked itself out of priorities above 63, spawn and fork.
 - **Startup customization** so the guest keeps correct time under nested KVM (`startup-x86 -f`).
-- **High-resolution timers** (`procmgr_timer_tolerance`): QNX 8.0 keeps a 1 ms tick (`ClockPeriod()` is not supported). We measured two tick sources for the 1 kHz loop, precise `clock_nanosleep` and a `timer_create` → `SIGEV_PULSE` → `MsgReceivePulse` tick. Under nested virtualization the pulse tick coalesced timer overruns (fewer wake-ups) and gave a worse ramp rate, so `clock_nanosleep` is the default and the pulse tick is an option (`BALLAST_TICK=pulse`).
+- **A pulse-driven 1 kHz tick**: `timer_create` → `SIGEV_PULSE` → `MsgReceivePulse` with `procmgr_timer_tolerance` high-resolution timers (QNX 8.0 keeps a 1 ms clock tick; `ClockPeriod()` is not supported). A thread that receives a pulse runs at the pulse's priority, so the tick pulse carries the loop's own priority on a fixed-priority channel (`pidin` shows the loop at `90f`). `BALLAST_TICK=sleep` selects absolute `clock_nanosleep` instead; on the same idle host both met C5 with similar margins.
 
 QNX OS 8.0 has no adaptive partitioning (APS), so Ballast doesn't claim it.
 
@@ -50,18 +50,16 @@ QNX OS 8.0 has no adaptive partitioning (APS), so Ballast doesn't claim it.
 |---|---|---|
 | Forced oscillation from synchronized training (0.8 Hz) | **27.2 MW** | **0.6 MW** |
 | Voltage sag 0.7 pu / 300 ms | **5 of 5 racks drop to backup** (69 → 9 MW) | **0 racks drop**: ride-through held |
-| Disturbance recording | 0 samples lost | **0 of 799,662 samples lost**, incl. under stress and while the gateway was killed |
-| Gateway tries to escalate to FIFO 99 | n/a | **refused** (EPERM, abilities dropped and locked) |
+| Disturbance recording | 0 samples lost | **0 samples lost** in every run, including gateway stress, the gateway being killed and the plant being killed and restarted by SLM |
+| Gateway tries to escalate to FIFO 99 | n/a | **refused** (Operation not permitted: abilities dropped and locked) |
 | Non-root `echo ACTIVE > /dev/ballast/mode` | n/a | **Permission denied** |
 
 *Measured on **QNX OS 8.0 x86_64 in QEMU/KVM** by Ballast's own software (`tests/e2e/scenario.py`, `host/qnx_checks.sh`). The grid is a model; rack timing comes from real compute; rack power is modeled (or measured from a GPU with `tools/gpu_bridge.py`).*
 
-## Timing under nested virtualization
-All figures come from Ballast's own software on QNX 8.0 running in QEMU/KVM inside WSL2 (Windows → Hyper-V → WSL2 → KVM → QNX). When the host pauses the virtual CPU, QNX sees that time as if the thread had been running; those ticks are counted as missed, not hidden.
+## Timing
+All figures come from Ballast's own software on QNX 8.0 in QEMU/KVM inside WSL2 (Windows → Hyper-V → WSL2 → KVM → QNX), not real hardware. When the host pauses a virtual CPU, QNX sees that time as if the thread had been running; those ticks are counted as missed, not hidden.
 
-**Control loop:** 92–95% of 1 kHz ticks complete within their period; 99.9% of wake-ups within 1 ms and none beyond 5 ms; 4.0 µs mean execution per tick.
-
-**C5 tests isolation, not absolute timing.** The absolute on-time ratio depends on the host: on a quiet laptop 92–95% of 1 kHz ticks were on time; in the certificate above the Windows host was at 100% CPU from other applications, and only 27–34% were, yet gateway stress changed nothing (33.8% vs 29.0% and 27.2% vs 27.3% on two runs). Close other applications before a demo. An earlier version of C5 counted only wake-ups that happened and hid ticks skipped during host stalls; it was replaced. Real hardware has not been tested. QEMU on Windows with the Windows Hypervisor Platform (WHPX) would remove the WSL2 layer; it is disabled on our test laptop (enabling it needs administrator rights and a reboot).
+On an otherwise idle laptop: 98–100% of 1 kHz control ticks on time across baseline and both stress windows; 99.9–100% of wake-ups within 1 ms; under 1 µs mean execution per tick. The on-time ratio depends on what else the host runs: with seven other VMs on the same laptop the baseline fell to 98.0% and stress on the gateway core to 90.7%, and C5 failed. Close other applications and VMs before a demo.
 
 ## Architecture (QNX OS 8.0)
 ```
@@ -71,7 +69,8 @@ All figures come from Ballast's own software on QNX 8.0 running in QEMU/KVM insi
                                 thread (FIFO 25) does the spectrum        │
  ballast-ops    SPORADIC 10→1,  HTTP/WebSocket gateway, fleet step clock ─┤──► TV wall / iPad console / phone racks
                 CPU3, no prio>63                                           │
- ballast-dev    resource mgr    /dev/ballast/{status,events,racks,mode} ──┘
+ ballast-dev    resource mgr    /dev/ballast/{status,events,racks,mode,commission}
+ ballast-pmu    C37.118 server  synchrophasor stream on port 4712 ────────┘
 ```
 
 ## Evidence of QNX use (for reviewers)
@@ -82,11 +81,11 @@ All figures come from Ballast's own software on QNX 8.0 running in QEMU/KVM insi
 | **SCHED_SPORADIC** budget caps the best-effort gateway (the demo floods it; recording and control are unaffected) | [`target/common/rt.c`](target/common/rt.c) `bl_rt_sporadic()`, [`target/ops/ops.c`](target/ops/ops.c) |
 | **Per-thread CPU-time clocks**: control-loop execution time, average and worst case | [`target/ctl/ctl.c`](target/ctl/ctl.c) |
 | **`procmgr_ability()`**: the gateway drops and locks priorities above 63, spawn and fork, so even a compromised gateway cannot outrank the recorder/controller (its escalation attempt is refused) | [`target/common/rt.c`](target/common/rt.c) `bl_rt_drop_privilege()` |
-| **High-resolution timers** (`procmgr_timer_tolerance`) and a periodic tick that resynchronises after a stall; optional `timer_create` → `SIGEV_PULSE` → `MsgReceivePulse` (`BALLAST_TICK=pulse`) | [`target/common/rt.c`](target/common/rt.c) `bl_rt_hires_timers()`, `bl_tick_wait()` |
+| **Pulse-driven tick**: `timer_create` → `SIGEV_PULSE` → `MsgReceivePulse` at the loop's own priority on a fixed-priority channel, with `procmgr_timer_tolerance` high-resolution timers; resynchronises after a stall (`BALLAST_TICK=sleep` for `clock_nanosleep`) | [`target/common/rt.c`](target/common/rt.c) `bl_rt_hires_timers()`, `bl_tick_wait()` |
 | Root-only control file: non-root writes to `/dev/ballast/mode` are refused by the resource manager | [`target/dev/dev.c`](target/dev/dev.c) |
 | Startup customization: `startup-x86 -f <TSC Hz>` and a longer disk wait so QNX keeps correct time under nested KVM | [`host/build_image.sh`](host/build_image.sh) |
 | Priority-inheriting mutex between capture and writer threads | [`target/rec/rec.c`](target/rec/rec.c) |
-| Absolute-time `clock_nanosleep` loops at 1 kHz / 4.8 kHz | [`target/common/shm.c`](target/common/shm.c) |
+| Absolute-time `clock_nanosleep` loops for the plant and recorder | [`target/common/shm.c`](target/common/shm.c) |
 | **Native message passing with priority inheritance**: operator commands `MsgSend()` to `name_attach("ballast-ctl")`; the command thread runs at the sender's priority (status shows it) | [`target/ctl/ctl.c`](target/ctl/ctl.c) `cmd_thread()`, [`target/common/ctlmsg.c`](target/common/ctlmsg.c) |
 | **Disconnect pulses**: `_PULSE_CODE_DISCONNECT` tells the controller the instant a client (the gateway) dies | [`target/ctl/ctl.c`](target/ctl/ctl.c) `cmd_thread()` |
 | **SLM** supervision: each process an SLM component with dependencies and `<SLM:repair>restart</SLM:repair>` | [`host/build_image.sh`](host/build_image.sh) (`slm.custom`) |
@@ -119,7 +118,7 @@ Then open, from any device on the same network:
 - **Codelab** (qnx/codelabs format): *Turn a Real-Time System into Files with a QNX 8.0 Resource Manager*: [`codelab/markdown/qnx-resmgr-telemetry/`](codelab/markdown/qnx-resmgr-telemetry/qnx-resmgr-telemetry.md)
 - **Real GPU racks**: [`tools/gpu_bridge.py`](tools/gpu_bridge.py) streams NVML-measured watts of a real PyTorch training loop (or replays a recorded trace)
 - **Event analyst**: [`tools/event_analyst.py`](tools/event_analyst.py) turns each COMTRADE record into a NERC-style event report
-- **On-target checks**: [`host/qnx_checks.sh`](host/qnx_checks.sh) (stress, kill/respawn, access control), [`host/qnx_features.sh`](host/qnx_features.sh) (control plane, disconnect pulse, SLM restart), [`host/commission_qnx.sh`](host/commission_qnx.sh); [`tests/e2e/scenario.py`](tests/e2e/scenario.py)
+- **On-target checks**: [`host/qnx_checks.sh`](host/qnx_checks.sh) (stress, kill/respawn, access control), [`host/qnx_features.sh`](host/qnx_features.sh) (control plane, disconnect pulse, SLM restart), [`host/qnx_plant_restart.sh`](host/qnx_plant_restart.sh) (kill the shared-memory owner), [`host/commission_qnx.sh`](host/commission_qnx.sh); [`tests/e2e/plant_restart.sh`](tests/e2e/plant_restart.sh); [`tests/e2e/scenario.py`](tests/e2e/scenario.py)
 - **Synchrophasor client test**: [`tests/pmu/`](tests/pmu/) (CRC, rates, phasor and power consistency)
 - **Codelab PR**: [qnx/codelabs#118](https://github.com/qnx/codelabs/pull/118)
 - **Phones on Wi-Fi**: [`host/enable_lan_access.ps1`](host/enable_lan_access.ps1) (run as administrator)

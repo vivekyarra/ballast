@@ -33,6 +33,7 @@ static double g_t0;
 static int g_sim_wanted = 3;
 static volatile int g_stress = 0;
 static volatile int g_escalation = -1;   /* -1 untested, 0 allowed, else errno */
+static volatile uint32_t g_stress_mask = 0x8;   /* core the stress load runs on */
 
 typedef struct { int rack; int is_rack; } conn_info_t;
 static bl_conn_t *g_rack_conn[BL_MAX_RACKS];
@@ -219,6 +220,10 @@ static void jw_score(bl_jw_t *w, const char *key, const score_t *s)
 #define LIM_RAMP_MW_S   150.0   /* 99th-percentile ramp (50 ms spans) with Ballast ON, steady operation */
 #define LIM_STRESS_PTS  5.0     /* control ticks on time under gateway stress may fall at most this
                                    many points below the same-mode baseline (skipped ticks = missed) */
+#define LIM_ONTIME_PCT  90.0    /* and, absolutely, at least this share of 1 kHz ticks must be on time */
+#define CPU_GATEWAY     0x8     /* the gateway's own core */
+#define CPU_CONTROLLER  0x4     /* ballast-ctl's fast loop (FIFO 90) */
+#define STRESS_SWITCH_S 12.0    /* stress phase: first on the gateway core, then on the controller's */
 
 typedef struct { const char *title, *caption; double dur_s; } phase_t;
 static const phase_t PH[] = {
@@ -231,7 +236,7 @@ static const phase_t PH[] = {
     { "Grid fault, Ballast ON",
       "Same fault. Ballast holds the racks on the grid through the sag. Zero load lost, and the recorder writes the COMTRADE file.", 12 },
     { "Stress the gateway",
-      "Now we flood Ballast's own web gateway. Its CPU budget is capped and it cannot raise its priority. The recorder and the 1 kHz controller are unaffected.", 15 },
+      "Now we flood Ballast's own web gateway, first on its own core, then on the controller's core. Its CPU budget is capped and it cannot raise its priority; the 1 kHz controller keeps its deadlines.", 24 },
     { "Verdict", "Commissioning complete.", 5 },
 };
 #define NPH ((int)(sizeof PH / sizeof PH[0]))
@@ -244,6 +249,8 @@ static struct {
     int drop_off, drop_on, racks;
     uint64_t lost0, events0, idx0, hist0[7], hist1[7];
     uint64_t bt0, bm0, bt1, bm1, st0, sm0, st1, sm1;   /* ctl ticks/missed: baseline and stress windows */
+    uint64_t xt0, xm0, xt1, xm1;  /* stress sharing the controller's core */
+    int st_armed, xt_armed;
     int base_armed;
     int rt_held;
     int esc;                      /* escalation result during stress */
@@ -272,8 +279,8 @@ static void commission_enter(int p)
     case 0: cmd_ctl(BL_CMD_SET_MODE, 0.0f, 0); g_stress = 0; break;
     case 2: cmd_ctl(BL_CMD_SET_MODE, 1.0f, 0); break;
     case 4: for (int i = 0; i < 7; i++) C.hist0[i] = atomic_load(&S->ctl_late_hist[i]);
-            C.st0 = atomic_load(&S->ctl_ticks); C.sm0 = atomic_load(&S->ctl_missed);
-            g_stress = 1; break;
+            C.st_armed = C.xt_armed = 0;
+            g_stress_mask = CPU_GATEWAY; g_stress = 1; break;
     default: break;
     }
     commission_broadcast_progress();
@@ -285,6 +292,29 @@ static void add_result(bl_jw_t *w, const char *id, const char *name, const char 
     bl_jw_key_str(w, "id", id); bl_jw_key_str(w, "name", name);
     bl_jw_key_str(w, "limit", limit); bl_jw_key_str(w, "measured", measured);
     bl_jw_key_bool(w, "pass", pass);
+    bl_jw_obj_end(w);
+}
+
+/* 1234567 -> "1,234,567" for human-readable certificate text */
+static const char *fmt_thousands(char *out, size_t n, uint64_t v)
+{
+    char t[32]; int len = snprintf(t, sizeof t, "%llu", (unsigned long long)v), o = 0;
+    for (int i = 0; i < len && o + 2 < (int)n; i++) {
+        if (i && (len - i) % 3 == 0) out[o++] = ',';
+        out[o++] = t[i];
+    }
+    out[o] = 0;
+    return out;
+}
+
+/* criterion that only applies on QNX: shown as measured, marked N/A, not in the verdict */
+static void add_result_na(bl_jw_t *w, const char *id, const char *name, const char *limit, const char *measured)
+{
+    char m[320]; snprintf(m, sizeof m, "N/A off QNX (measured: %s)", measured);
+    bl_jw_obj_in_arr_begin(w);
+    bl_jw_key_str(w, "id", id); bl_jw_key_str(w, "name", name);
+    bl_jw_key_str(w, "limit", limit); bl_jw_key_str(w, "measured", m);
+    bl_jw_key_raw(w, "pass", "null"); bl_jw_key_bool(w, "na", 1);
     bl_jw_obj_end(w);
 }
 
@@ -317,7 +347,8 @@ static void commission_finish(void)
         if (i <= 4) fast += d;                 /* buckets < 1000 us */
     }
     double wake_pct = tot ? 100.0 * (double)fast / (double)tot : 0.0;
-    char m[160], l[64];
+    char m[256], l[80];
+    g_stress_mask = CPU_GATEWAY;
     bl_jw_t w; bl_jw_init(&w); bl_jw_obj_begin(&w);
     bl_jw_key_str(&w, "t", "commission"); bl_jw_key_str(&w, "status", "done");
     bl_jw_arr_begin(&w, "results");
@@ -339,29 +370,46 @@ static void commission_finish(void)
     add_result(&w, "C3", "Ramp rate (99th pct, 50 ms), Ballast ON", l, m, pass);
 
     pass = lost == 0 && ev >= 2; all &= pass;
-    snprintf(m, sizeof m, "%llu lost of %llu samples; %llu COMTRADE records",
-             (unsigned long long)lost, (unsigned long long)samples, (unsigned long long)ev);
+    {   char a[32], b[32];
+        snprintf(m, sizeof m, "%s lost of %s samples; %llu COMTRADE records",
+                 fmt_thousands(a, sizeof a, lost), fmt_thousands(b, sizeof b, samples), (unsigned long long)ev); }
     add_result(&w, "C4", "Disturbance recording", "0 samples lost, faults recorded", m, pass);
 
-    {   /* isolation: on-time ticks (skipped ticks count as missed) under stress vs same-mode baseline */
-        double bt = (double)(C.bt1 - C.bt0), st = (double)(C.st1 - C.st0);
+    /* C5 and C6 test QNX scheduling and privilege mechanisms; anywhere else they are reported
+       as measured but marked not applicable and left out of the verdict. */
+#ifdef __QNX__
+    const int on_qnx = 1;
+#else
+    const int on_qnx = 0;
+#endif
+    {   /* timing under stress: on-time ticks (skipped ticks count as missed), absolute floor AND
+           no worse than the same-mode baseline, with the stress on the gateway core and then on
+           the controller's own core */
+        double bt = (double)(C.bt1 - C.bt0), st = (double)(C.st1 - C.st0), xt = (double)(C.xt1 - C.xt0);
         double base_on = bt > 0 ? 100.0 * (1.0 - (double)(C.bm1 - C.bm0) / bt) : 0.0;
         double str_on  = st > 0 ? 100.0 * (1.0 - (double)(C.sm1 - C.sm0) / st) : 0.0;
-        double fast_all = st > 0 ? 100.0 * (double)fast / st : 0.0;   /* wake <= 1 ms over ALL scheduled ticks */
-        pass = st > 0 && bt > 0 && str_on >= base_on - LIM_STRESS_PTS; all &= pass;
-        snprintf(l, sizeof l, "stress >= baseline - %.0f pts", LIM_STRESS_PTS);
-        snprintf(m, sizeof m, "%.1f%% of ticks on time under stress vs %.1f%% baseline (%.1f%% of all ticks woke <= 1 ms)",
-                 str_on, base_on, fast_all);
-        add_result(&w, "C5", "1 kHz control loop isolated from gateway stress", l, m, pass);
-        (void)wake_pct;
+        double shr_on  = xt > 0 ? 100.0 * (1.0 - (double)(C.xm1 - C.xm0) / xt) : 0.0;
+        pass = bt > 0 && st > 0 && xt > 0
+            && str_on >= LIM_ONTIME_PCT && shr_on >= LIM_ONTIME_PCT
+            && str_on >= base_on - LIM_STRESS_PTS && shr_on >= base_on - LIM_STRESS_PTS;
+        snprintf(l, sizeof l, ">= %.0f%% on time, and >= baseline - %.0f pts", LIM_ONTIME_PCT, LIM_STRESS_PTS);
+        snprintf(m, sizeof m, "stress on gateway core %.1f%%, on controller's core %.1f%%; baseline %.1f%% "
+                 "(%.1f%% of wake-ups <= 1 ms)", str_on, shr_on, base_on, wake_pct);
+        if (on_qnx) { all &= pass; add_result(&w, "C5", "1 kHz control loop meets its deadlines under gateway stress", l, m, pass); }
+        else add_result_na(&w, "C5", "1 kHz control loop meets its deadlines under gateway stress", l,
+                           "timing is only reported on QNX");   /* no cross-OS timing figures */
     }
 
-    pass = C.esc != 0 && C.esc != -1; all &= pass;
-    snprintf(m, sizeof m, "%s", C.esc == 0 ? "ALLOWED" : C.esc == -1 ? "not attempted" : "refused (EPERM)");
-    add_result(&w, "C6", "Gateway priority escalation", "refused", m, pass);
+    pass = C.esc > 0;
+    if (C.esc == 0) snprintf(m, sizeof m, "ALLOWED");
+    else if (C.esc < 0) snprintf(m, sizeof m, "not attempted");
+    else snprintf(m, sizeof m, "refused (%s)", strerror(C.esc));
+    if (on_qnx) { all &= pass; add_result(&w, "C6", "Gateway priority escalation", "refused", m, pass); }
+    else add_result_na(&w, "C6", "Gateway priority escalation", "refused", m);
     bl_jw_arr_end(&w);
 
     bl_jw_key_str(&w, "verdict", all ? "PASS" : "FAIL");
+    if (!on_qnx) bl_jw_key_str(&w, "scope", "Not running on QNX: C5 and C6 are not applicable and are not in the verdict.");
     struct timespec rt; clock_gettime(CLOCK_REALTIME, &rt);
     bl_jw_key_num(&w, "ts", (double)rt.tv_sec * 1000.0 + rt.tv_nsec / 1e6);
     bl_jw_key_str(&w, "note", "Example limits for demonstration; set per interconnection agreement. Grid is simulated.");
@@ -392,6 +440,7 @@ static void commission_start(void)
     C.esc = -1; C.rt_held = 0;
     C.osc_off = C.osc_on = C.ramp_off = C.ramp_on = C.ramp_off_pk = C.ramp_on_pk = 0; g_rh_comm_on = 0;
     C.base_armed = 0; C.bt0 = C.bm0 = C.bt1 = C.bm1 = C.st0 = C.sm0 = C.st1 = C.sm1 = 0; C.drop_off = C.drop_on = 0;
+    C.xt0 = C.xm0 = C.xt1 = C.xm1 = 0; C.st_armed = C.xt_armed = 0;
     C.racks = racks_online();
     commission_enter(0);
 }
@@ -399,7 +448,7 @@ static void commission_start(void)
 static void commission_stop(void)
 {
     if (!C.running) return;
-    C.running = 0; g_stress = 0;
+    C.running = 0; g_stress = 0; g_stress_mask = CPU_GATEWAY;
     const char *m = "{\"t\":\"commission\",\"status\":\"stopped\"}";
     bl_ws_broadcast(SRV, "/ws/ui", m, strlen(m));
 }
@@ -429,10 +478,15 @@ static void commission_tick(void)
             if (el >= 18.0 && el < PH[2].dur_s - 0.5 && !g_rh_comm_on) { rh_reset(&g_rh_comm); g_rh_comm_on = 1; }
             if (el >= PH[2].dur_s - 0.5) { C.osc_on = S->osc_amp_mw; C.ramp_on = rh_p99(&g_rh_comm); C.ramp_on_pk = g_rh_comm.peak; g_rh_comm_on = 0; } break;
     case 4: if (g_escalation != -1) C.esc = g_escalation;
-            if (el >= PH[4].dur_s - 0.2) {
+            /* window A: stress on the gateway's own core (2 s settle, then to just before the switch) */
+            if (el >= 2.0 && !C.st_armed) { C.st_armed = 1; C.st0 = atomic_load(&S->ctl_ticks); C.sm0 = atomic_load(&S->ctl_missed); }
+            if (el < STRESS_SWITCH_S - 0.5) { C.st1 = atomic_load(&S->ctl_ticks); C.sm1 = atomic_load(&S->ctl_missed); }
+            /* window B: stress moved onto the controller's core; FIFO 90 must still preempt it */
+            if (el >= STRESS_SWITCH_S) g_stress_mask = CPU_CONTROLLER;
+            if (el >= STRESS_SWITCH_S + 2.0 && !C.xt_armed) { C.xt_armed = 1; C.xt0 = atomic_load(&S->ctl_ticks); C.xm0 = atomic_load(&S->ctl_missed); }
+            if (C.xt_armed && el < PH[4].dur_s - 0.2) { C.xt1 = atomic_load(&S->ctl_ticks); C.xm1 = atomic_load(&S->ctl_missed); }
+            if (el >= PH[4].dur_s - 0.2)
                 for (int i = 0; i < 7; i++) C.hist1[i] = atomic_load(&S->ctl_late_hist[i]);
-                C.st1 = atomic_load(&S->ctl_ticks); C.sm1 = atomic_load(&S->ctl_missed);
-            }
             break;
     default: break;
     }
@@ -448,9 +502,16 @@ static void *stress_thread(void *arg)
 {
     (void)arg;
     bl_rt_sporadic("ballast-ops/stress", 10, 1, 25.0, 100.0);
-    bl_rt_runmask("ballast-ops/stress", 0x8);    /* best-effort core */
+    uint32_t mask = 0x8;
+    bl_rt_runmask("ballast-ops/stress", mask);   /* best-effort core */
     volatile double x = 0;
     for (;;) {
+        uint32_t want = g_stress ? g_stress_mask : 0x8;
+        if (want != mask) {
+            mask = want;
+            fprintf(stderr, "ballast-ops: stress load moved to CPU mask 0x%x\n", mask);
+            bl_rt_runmask("ballast-ops/stress", mask);
+        }
         if (g_stress && g_escalation == -1) {
             /* a compromised gateway would try to outrank the recorder/controller */
             g_escalation = bl_rt_try_escalate(99);
@@ -653,6 +714,7 @@ static void send_telemetry(void)
     bl_jw_key_str(&w, "ctl", S->sched_desc[2]);   bl_jw_key_str(&w, "ops", S->sched_desc[3]);
     bl_jw_obj_end(&w);
     bl_jw_key_bool(&w, "stress", g_stress);
+    bl_jw_key_num(&w, "stress_cpu", g_stress_mask == CPU_CONTROLLER ? 2 : 3);   /* core the stress load runs on */
     bl_jw_key_num(&w, "ramp_mw_s", g_ramp_cur);
     bl_jw_obj_key_begin(&w, "score");
     jw_score(&w, "bypass", &g_score[0]); jw_score(&w, "active", &g_score[1]);

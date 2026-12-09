@@ -185,7 +185,7 @@ int main(void)
     int    rt_ok_since_valid = 0;
 
     bl_tick_t tick;
-    bl_tick_start(&tick, dt, 0);                    /* precise clock_nanosleep; BALLAST_TICK=pulse for timer pulses */
+    bl_tick_start(&tick, dt, 0);                    /* QNX: timer pulse at this thread's priority; BALLAST_TICK=sleep for clock_nanosleep */
     uint64_t skipped_seen = 0;
     fprintf(stderr, "ballast-ctl: running (%u Hz, %s)\n", BL_CTL_HZ,
             tick.pulse ? "pulse-driven precise timer" : "clock_nanosleep");
