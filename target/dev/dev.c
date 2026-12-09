@@ -55,7 +55,9 @@ static int render(int which, char *buf, int cap)
             "samples      %llu  lost %llu\n"
             "ctl_ticks    %llu  missed %llu  exec %.1f us  wcet %.1f us\n"
             "events       %llu\n"
-            "sched        plant[%s] rec[%s] ctl[%s] ops[%s]\n",
+            "sched        plant[%s] rec[%s] ctl[%s] ops[%s]\n"
+            "clock_tick   %.0f us\n"
+            "ctl_wake_late_us  <50:%llu <100:%llu <250:%llu <500:%llu <1000:%llu <5000:%llu >=5000:%llu\n",
             atomic_load(&S->mode) == BL_MODE_ACTIVE ? "ACTIVE" : "BYPASS",
             rt_name(atomic_load(&S->rt_state)),
             sm ? sm->p_mw : 0.0, sm ? sm->v_pu : 0.0, sm ? sm->f_hz : 0.0,
@@ -65,7 +67,12 @@ static int render(int which, char *buf, int cap)
             (unsigned long long)atomic_load(&S->ctl_ticks), (unsigned long long)atomic_load(&S->ctl_missed),
             S->ctl_exec_us, S->ctl_wcet_us,
             (unsigned long long)atomic_load(&S->rec_events),
-            S->sched_desc[0], S->sched_desc[1], S->sched_desc[2], S->sched_desc[3]);
+            S->sched_desc[0], S->sched_desc[1], S->sched_desc[2], S->sched_desc[3],
+            S->clock_period_us,
+            (unsigned long long)atomic_load(&S->ctl_late_hist[0]), (unsigned long long)atomic_load(&S->ctl_late_hist[1]),
+            (unsigned long long)atomic_load(&S->ctl_late_hist[2]), (unsigned long long)atomic_load(&S->ctl_late_hist[3]),
+            (unsigned long long)atomic_load(&S->ctl_late_hist[4]), (unsigned long long)atomic_load(&S->ctl_late_hist[5]),
+            (unsigned long long)atomic_load(&S->ctl_late_hist[6]));
         break;
     case N_RACKS: {
         n = snprintf(buf, (size_t)cap, "id label    src   state    power_mw filler offset_ms name\n");

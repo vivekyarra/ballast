@@ -269,6 +269,10 @@ static void send_telemetry(void)
     bl_jw_obj_end(&w);
     bl_jw_key_num(&w, "ctl_exec_us", S->ctl_exec_us);
     bl_jw_key_num(&w, "ctl_wcet_us", S->ctl_wcet_us);
+    bl_jw_key_num(&w, "clock_period_us", S->clock_period_us);
+    bl_jw_arr_begin(&w, "ctl_late_hist");      /* <50,<100,<250,<500,<1000,<5000,>=5000 us */
+    for (int i = 0; i < 7; i++) bl_jw_num(&w, (double)atomic_load(&S->ctl_late_hist[i]));
+    bl_jw_arr_end(&w);
     bl_jw_obj_key_begin(&w, "sched");
     bl_jw_key_str(&w, "plant", S->sched_desc[0]); bl_jw_key_str(&w, "rec", S->sched_desc[1]);
     bl_jw_key_str(&w, "ctl", S->sched_desc[2]);   bl_jw_key_str(&w, "ops", S->sched_desc[3]);

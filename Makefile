@@ -28,25 +28,29 @@ else
   CFLAGS  = $(CSTD) $(WARN) $(OPT)
 endif
 
+# every program depends on every shared header (shm layout must match across processes)
+HDRS     = $(wildcard target/common/*.h target/dsp/*.h target/ops/net/*.h)
+SRCS     = $(filter %.c,$^)
+
 all: $(addprefix $(OUT)/,$(PROGS))
 
 $(OUT):
 	mkdir -p $@
 
-$(OUT)/ballast-plant: target/plant/plant.c $(COMMON) | $(OUT)
-	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS)
+$(OUT)/ballast-plant: target/plant/plant.c $(COMMON) $(HDRS) | $(OUT)
+	$(CC) $(CFLAGS) -o $@ $(SRCS) $(LDLIBS)
 
-$(OUT)/ballast-rec: target/rec/rec.c $(COMMON) $(DSP) | $(OUT)
-	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS)
+$(OUT)/ballast-rec: target/rec/rec.c $(COMMON) $(DSP) $(HDRS) | $(OUT)
+	$(CC) $(CFLAGS) -o $@ $(SRCS) $(LDLIBS)
 
-$(OUT)/ballast-ctl: target/ctl/ctl.c $(COMMON) $(DSP) | $(OUT)
-	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS)
+$(OUT)/ballast-ctl: target/ctl/ctl.c $(COMMON) $(DSP) $(HDRS) | $(OUT)
+	$(CC) $(CFLAGS) -o $@ $(SRCS) $(LDLIBS)
 
-$(OUT)/ballast-dev: target/dev/dev.c $(COMMON) | $(OUT)
-	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS)
+$(OUT)/ballast-dev: target/dev/dev.c $(COMMON) $(HDRS) | $(OUT)
+	$(CC) $(CFLAGS) -o $@ $(SRCS) $(LDLIBS)
 
-$(OUT)/ballast-ops:target/ops/ops.c $(COMMON) $(NET) | $(OUT)
-	$(CC) $(CFLAGS) -Itarget/ops -o $@ $^ $(LDLIBS)
+$(OUT)/ballast-ops:target/ops/ops.c $(COMMON) $(NET) $(HDRS) | $(OUT)
+	$(CC) $(CFLAGS) -Itarget/ops -o $@ $(SRCS) $(LDLIBS)
 
 qnx:
 	$(MAKE) TARGET=qnx ARCH=$(ARCH)

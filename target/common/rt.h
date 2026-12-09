@@ -24,6 +24,28 @@ int bl_rt_fifo(const char *who, int prio, uint32_t cpu_mask);
  * Linux fallback: SCHED_OTHER (no budget enforcement). */
 int bl_rt_sporadic(const char *who, int hi_prio, int low_prio, double budget_ms, double period_ms);
 
+/* QNX 8.0: make this process's timers high-resolution (not rounded to the 1 ms clock tick) by
+ * setting its default timer tolerance below one tick (needs the HIGH_RESOLUTION_TIMER ability,
+ * which root has). No-op elsewhere. Returns 0 on success. */
+int bl_rt_hires_timers(const char *who, uint64_t tolerance_ns);
+
+/* Periodic tick source for a control loop.
+ * QNX: a CLOCK_MONOTONIC POSIX timer armed with TIMER_ABSTIME|TIMER_PRECISE that delivers a
+ *      pulse (SIGEV_PULSE) to a private channel; the loop blocks in MsgReceivePulse().
+ * Elsewhere: absolute clock_nanosleep. */
+typedef struct {
+    double t0, dt;       /* first tick time, period (s) */
+    uint64_t n;          /* ticks consumed */
+    int chid, coid;      /* QNX channel / connection */
+    long tid;            /* QNX timer id */
+    int pulse;           /* 1 if pulse-driven */
+    uint64_t skipped;    /* ticks skipped after an overrun (resynchronised, counted as missed) */
+} bl_tick_t;
+/* pulse_prio > 0 selects the pulse-driven timer (QNX); 0 selects clock_nanosleep.
+ * Environment BALLAST_TICK=pulse|sleep overrides. */
+int    bl_tick_start(bl_tick_t *t, double period_s, int pulse_prio);
+double bl_tick_wait(bl_tick_t *t);   /* blocks until the next tick; returns its scheduled time */
+
 /* CPU time consumed by the calling thread, in seconds. */
 double bl_thread_cpu_s(void);
 

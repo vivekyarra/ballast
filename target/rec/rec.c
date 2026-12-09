@@ -192,6 +192,7 @@ int main(void)
     if (!S) return 1;
     S->pid_rec = getpid();
 
+    bl_rt_hires_timers("ballast-rec", 10000);
     pthread_t wt;
     pthread_create(&wt, NULL, writer_thread, NULL);
     bl_rt_fifo("ballast-rec/capture", 50, 0x2);    /* CPU 1 */

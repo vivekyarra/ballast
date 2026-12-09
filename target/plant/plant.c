@@ -46,6 +46,14 @@ int main(int argc, char **argv)
     if (!s) return 1;
     s->pid_plant = getpid();
 
+#ifdef __QNX__
+    {   /* QNX 8.0 keeps a 1 ms clock tick (ClockPeriod cannot be changed); sleeps are made precise
+           with high-resolution timers instead (bl_rt_hires_timers). Record the tick for display. */
+        struct _clockperiod now_cp;
+        if (ClockPeriod(CLOCK_REALTIME, NULL, &now_cp, 0) != -1) s->clock_period_us = (float)(now_cp.nsec / 1000.0);
+    }
+#endif
+    bl_rt_hires_timers("ballast-plant", 10000);     /* 10 us tolerance */
     bl_rt_fifo("ballast-plant", 40, 0x1);           /* CPU 0 */
     bl_rt_describe(s->sched_desc[0], sizeof s->sched_desc[0]);
 
