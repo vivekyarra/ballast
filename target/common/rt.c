@@ -1,0 +1,79 @@
+/* rt.c - see rt.h */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#include "rt.h"
+#include <errno.h>
+#include <pthread.h>
+#include <sched.h>
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+#ifdef __QNX__
+#include <sys/neutrino.h>
+#endif
+
+static uint32_t g_mask;
+
+int bl_rt_fifo(const char *who, int prio, uint32_t cpu_mask)
+{
+    struct sched_param sp;
+    memset(&sp, 0, sizeof sp);
+    sp.sched_priority = prio;
+    int r = pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
+    if (r) fprintf(stderr, "%s: SCHED_FIFO %d refused (%s)\n", who, prio, strerror(r));
+    if (cpu_mask) {
+#ifdef __QNX__
+        if (ThreadCtl(_NTO_TCTL_RUNMASK, (void *)(uintptr_t)cpu_mask) == -1)
+            fprintf(stderr, "%s: runmask 0x%x refused (%s)\n", who, cpu_mask, strerror(errno));
+        else g_mask = cpu_mask;
+#elif defined(__linux__)
+        cpu_set_t set; CPU_ZERO(&set);
+        for (int i = 0; i < 32; i++) if (cpu_mask & (1u << i)) CPU_SET(i, &set);
+        if (pthread_setaffinity_np(pthread_self(), sizeof set, &set) == 0) g_mask = cpu_mask;
+#endif
+    }
+    return r;
+}
+
+int bl_rt_sporadic(const char *who, int hi_prio, int low_prio, double budget_ms, double period_ms)
+{
+#if defined(__QNX__) && defined(SCHED_SPORADIC)
+    struct sched_param sp;
+    memset(&sp, 0, sizeof sp);
+    sp.sched_priority = hi_prio;
+    sp.sched_ss_low_priority = low_prio;
+    sp.sched_ss_max_repl = 8;
+    sp.sched_ss_repl_period.tv_sec = (time_t)(period_ms / 1000.0);
+    sp.sched_ss_repl_period.tv_nsec = (long)((period_ms - (double)sp.sched_ss_repl_period.tv_sec * 1000.0) * 1e6);
+    sp.sched_ss_init_budget.tv_sec = (time_t)(budget_ms / 1000.0);
+    sp.sched_ss_init_budget.tv_nsec = (long)((budget_ms - (double)sp.sched_ss_init_budget.tv_sec * 1000.0) * 1e6);
+    int r = pthread_setschedparam(pthread_self(), SCHED_SPORADIC, &sp);
+    if (r) fprintf(stderr, "%s: SCHED_SPORADIC refused (%s)\n", who, strerror(r));
+    return r;
+#else
+    (void)hi_prio; (void)low_prio; (void)budget_ms; (void)period_ms;
+    fprintf(stderr, "%s: SCHED_SPORADIC not available on this OS; best effort\n", who);
+    return ENOTSUP;
+#endif
+}
+
+double bl_thread_cpu_s(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+}
+
+void bl_rt_describe(char *buf, int n)
+{
+    int pol; struct sched_param sp;
+    pthread_getschedparam(pthread_self(), &pol, &sp);
+    const char *p = pol == SCHED_FIFO ? "FIFO" : pol == SCHED_RR ? "RR" :
+#ifdef SCHED_SPORADIC
+                    pol == SCHED_SPORADIC ? "SPORADIC" :
+#endif
+                    "OTHER";
+    if (g_mask) snprintf(buf, (size_t)n, "%s %d cpumask 0x%x", p, sp.sched_priority, g_mask);
+    else snprintf(buf, (size_t)n, "%s %d", p, sp.sched_priority);
+}

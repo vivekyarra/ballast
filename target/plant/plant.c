@@ -12,6 +12,7 @@
  * NERC reported. In ACTIVE mode, ballast-ctl owns the transfer decisions.
  */
 #include "../common/ballast.h"
+#include "../common/rt.h"
 #include <math.h>
 #include <signal.h>
 #include <stdio.h>
@@ -45,10 +46,8 @@ int main(int argc, char **argv)
     if (!s) return 1;
     s->pid_plant = getpid();
 
-#ifdef __QNX__
-    struct sched_param sp = { .sched_priority = 40 };
-    pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
-#endif
+    bl_rt_fifo("ballast-plant", 40, 0x1);           /* CPU 0 */
+    bl_rt_describe(s->sched_desc[0], sizeof s->sched_desc[0]);
 
     const double fs = BL_FS_HZ, dt = 1.0 / fs;
     const double vpk = BL_V_LL_KV / sqrt(3.0) * sqrt(2.0);   /* kV peak, phase */

@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#050608">
+<title>Ballast Rack</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+  html, body { height: 100%; overflow: hidden; background: #050608; color: #fff; overscroll-behavior: none;
+    font-family: "Inter", "Segoe UI", "SF Pro Text", -apple-system, Roboto, Helvetica, Arial, sans-serif; user-select: none; -webkit-user-select: none; }
+  :root { --bg: #b3121f; --fg: #fff; --sub: rgba(255,255,255,.78); }
+  #screen { position: fixed; inset: 0; display: flex; flex-direction: column; justify-content: space-between;
+    padding: max(14px, env(safe-area-inset-top)) max(18px, env(safe-area-inset-right)) max(14px, env(safe-area-inset-bottom)) max(18px, env(safe-area-inset-left));
+    background: var(--bg); color: var(--fg); transition: background-color .09s linear; }
+  #screen.s-busy   { --bg: #0b9d45; --fg: #fff; --sub: rgba(255,255,255,.85); }
+  #screen.s-idle   { --bg: #050608; --fg: #cfd6de; --sub: #6f7a88; }
+  #screen.s-filler { --bg: #f0a000; --fg: #1b1100; --sub: rgba(27,17,0,.75); }
+  #screen.s-down   { --bg: #b3121f; --fg: #fff; --sub: rgba(255,255,255,.85); }
+  #top { display: flex; justify-content: space-between; gap: 12px; font-size: clamp(13px, 3.2vmin, 22px); font-weight: 700; letter-spacing: .12em; color: var(--sub); text-transform: uppercase; }
+  #center { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 0; text-align: center; }
+  #label { font-size: min(19vw, 30vh); font-weight: 900; letter-spacing: .01em; line-height: 1; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  #state { margin-top: 1.2vmin; font-size: min(7vw, 9vh); font-weight: 800; letter-spacing: .16em; opacity: .92; }
+  #stats { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px 16px; margin-bottom: 8px; }
+  @media (orientation: landscape) { #stats { grid-template-columns: repeat(4, 1fr); } }
+  .cell label { display: block; font-size: clamp(11px, 2.6vmin, 16px); letter-spacing: .14em; font-weight: 700; color: var(--sub); }
+  .cell b { font-size: clamp(20px, 6vmin, 40px); font-weight: 800; font-variant-numeric: tabular-nums; }
+  #bar { height: 8px; border-radius: 4px; background: rgba(255,255,255,.16); overflow: hidden; margin-bottom: 4px; }
+  #bar i { display: block; height: 100%; width: 100%; background: rgba(255,255,255,.9); transform-origin: 0 50%; transform: scaleX(0); }
+  #foot { font-size: clamp(11px, 2.7vmin, 16px); color: var(--sub); letter-spacing: .05em; display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+
+  #start { position: fixed; inset: 0; z-index: 10; display: flex; align-items: center; justify-content: center; padding: 24px;
+    background: radial-gradient(circle at 50% 30%, #12202f, #05080c 70%); text-align: center; }
+  #start.hide { display: none; }
+  #start .box { max-width: 560px; width: 100%; }
+  #start h1 { font-size: clamp(30px, 9vmin, 60px); letter-spacing: .22em; font-weight: 900; }
+  #start p { margin: 3vmin 0; font-size: clamp(15px, 3.6vmin, 22px); line-height: 1.45; color: #9fb0c3; }
+  #go { width: 100%; min-height: 84px; border: 0; border-radius: 18px; background: #12b857; color: #021b0c; font-size: clamp(26px, 7vmin, 40px);
+    font-weight: 900; letter-spacing: .12em; font-family: inherit; box-shadow: 0 0 0 6px rgba(18,184,87,.25); animation: breathe 1.8s ease-in-out infinite; }
+  @keyframes breathe { 50% { box-shadow: 0 0 0 16px rgba(18,184,87,.08); } }
+  #start small { display: block; margin-top: 3vmin; color: #5d6c7e; font-size: clamp(12px, 2.8vmin, 15px); }
+</style>
+</head>
+<body>
+<div id="screen" class="s-down">
+  <div id="top"><span id="conn">Disconnected</span><span id="backend">--</span></div>
+  <div id="center"><div id="label">RACK--</div><div id="state">OFFLINE</div></div>
+  <div>
+    <div id="stats">
+      <div class="cell"><label>STEP</label><b id="vStep">--</b></div>
+      <div class="cell"><label>LAST WORK</label><b id="vWork">-- ms</b></div>
+      <div class="cell"><label>FILLER</label><b id="vFill">0%</b></div>
+      <div class="cell"><label>OFFSET</label><b id="vOff">0 ms</b></div>
+    </div>
+    <div id="bar"><i></i></div>
+    <div id="foot"><span id="vDev">--</span><span id="vLock"></span></div>
+  </div>
+</div>
+<div id="start"><div class="box">
+  <h1>BALLAST<br>RACK</h1>
+  <p>This phone becomes a GPU rack in the AI data center. It runs real compute when the training step runs, so the grid controller sees real timing.</p>
+  <button id="go">TAP TO START</button>
+  <small>Keeps the screen awake and unlocks GPU compute. Leave this page in the foreground.</small>
+</div></div>
+<script src="js/common.js"></script>
+<script src="js/rack.js"></script>
+</body>
+</html>

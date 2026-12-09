@@ -92,6 +92,8 @@ typedef struct {
     /* counters */
     _Atomic uint64_t rec_samples, rec_lost, rec_events;
     _Atomic uint64_t ctl_ticks, ctl_missed;
+    float    ctl_exec_us, ctl_wcet_us;      /* CPU time per control tick (thread clock) */
+    char     sched_desc[4][48];             /* plant, rec, ctl, ops */
     /* command mailbox (ops -> ctl/plant) */
     bl_cmd_t cmd_ctl, cmd_plant;
     /* process ids, for QNX pulses */

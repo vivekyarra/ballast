@@ -9,6 +9,7 @@
  */
 #include "../common/ballast.h"
 #include "net/net.h"
+#include "../common/rt.h"
 #include <math.h>
 #include <pthread.h>
 #include <signal.h>
@@ -112,6 +113,7 @@ static void cmd_plant(uint32_t kind, float a, float b)
 static void *stress_thread(void *arg)
 {
     (void)arg;
+    bl_rt_sporadic("ballast-ops/stress", 10, 1, 25.0, 100.0);
     volatile double x = 0;
     for (;;) {
         if (g_stress) { for (int i = 0; i < 2000000; i++) x += sqrt((double)i); }
@@ -265,8 +267,11 @@ static void send_telemetry(void)
     bl_jw_key_num(&w, "ctl_missed", (double)atomic_load(&S->ctl_missed));
     bl_jw_key_num(&w, "events", (double)atomic_load(&S->rec_events));
     bl_jw_obj_end(&w);
-    bl_jw_obj_key_begin(&w, "parts");
-    bl_jw_key_num(&w, "rec", 40); bl_jw_key_num(&w, "ctl", 35); bl_jw_key_num(&w, "ops", 25);
+    bl_jw_key_num(&w, "ctl_exec_us", S->ctl_exec_us);
+    bl_jw_key_num(&w, "ctl_wcet_us", S->ctl_wcet_us);
+    bl_jw_obj_key_begin(&w, "sched");
+    bl_jw_key_str(&w, "plant", S->sched_desc[0]); bl_jw_key_str(&w, "rec", S->sched_desc[1]);
+    bl_jw_key_str(&w, "ctl", S->sched_desc[2]);   bl_jw_key_str(&w, "ops", S->sched_desc[3]);
     bl_jw_obj_end(&w);
     bl_jw_key_bool(&w, "stress", g_stress);
     bl_jw_obj_end(&w);
@@ -388,6 +393,9 @@ int main(int argc, char **argv)
     if (!SRV) { fprintf(stderr, "ballast-ops: cannot listen on %d\n", port); return 1; }
     fprintf(stderr, "ballast-ops: http://0.0.0.0:%d/  (web root %s)\n", port, web);
 
+    /* best-effort gateway: at most 25 ms of CPU per 100 ms at priority 10, then priority 1 */
+    bl_rt_sporadic("ballast-ops", 10, 1, 25.0, 100.0);
+    bl_rt_describe(S->sched_desc[3], sizeof S->sched_desc[3]);
     pthread_t st; pthread_create(&st, NULL, stress_thread, NULL);
     balance_sim();
 

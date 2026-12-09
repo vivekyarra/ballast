@@ -36,7 +36,7 @@ Server → client:
 {"t":"welcome","rack":3,"label":"RACK-03"}
 {"t":"ping","sts":12345.6}
 {"t":"step","n":124,"start_in_ms":40,"work_ms":700,"period_ms":1200,"filler":0.0}
-{"t":"cmd","filler":0.55,"offset_ms":150,"state":"FLOOR"}  // Ballast actuation
+{"t":"cmd","filler":0.55,"offset_ms":150,"state":"FLOOR"}  // Ballast actuation; state is FLOOR (Ballast active) or FREE (bypass)
 ```
 - `step`: start real compute after `start_in_ms + offset_ms`, keep it up for `work_ms`, then go idle until the next `step`. During idle, if `filler > 0`, run filler compute at a duty cycle of `filler`.
 - The phone shows state full-screen: green = computing, dark = idle, amber = filler, red = disconnected. It shows the rack label large.
@@ -48,10 +48,12 @@ Server → client, about 20 Hz:
  "p_mw":96.2,"v_pu":1.0,"f_hz":60.002,"ess_mw":-3.1,"soc":0.52,
  "osc_amp_mw":18.4,"osc_hz":0.83,"osc_alarm":true,
  "mode":"ACTIVE","rt_state":"NORMAL",
- "racks":[{"id":0,"label":"RACK-00","src":"phone","name":"Pixel 7","busy":true,"p_mw":12.0,"filler":0.0,"offset_ms":0,"online":true}],
+ "racks":[{"id":0,"label":"RACK-00","src":"phone","name":"Pixel 7","busy":true,"p_mw":12.0,"filler":0.0,"offset_ms":0,"online":true,"on_ups":false}],
  "counters":{"samples":123456,"lost":0,"ctl_ticks":4567,"ctl_missed":0,"events":3},
- "parts":{"rec":40,"ctl":35,"ops":25}}
+ "ctl_exec_us":3.2,"ctl_wcet_us":41.0,"stress":false,
+ "sched":{"plant":"FIFO 40 cpumask 0x1","rec":"FIFO 50 cpumask 0x2","ctl":"FIFO 30 cpumask 0x4","ops":"SPORADIC 10"}}
 ```
+`rt_state` is one of `NORMAL|HOLD|STAGGER|RECOVER`. `racks[].on_ups` is true while the rack is transferred to backup (lost to the grid). `sched` describes the real-time isolation of each process (QNX 8.0 has no adaptive partitioning: SCHED_FIFO + CPU runmasks, and a SCHED_SPORADIC budget on `ballast-ops`). `ctl_exec_us` / `ctl_wcet_us` are the control tick's average and worst execution time; `stress` is true while the ops stress is on.
 Server → client, every 1 s:
 ```json
 {"t":"spectrum","f0":0.1,"df":0.1,"amp":[0.1,0.2,"..."],"window_s":20}
@@ -66,7 +68,7 @@ Client → server (console):
 {"t":"set_mode","mode":"ACTIVE"}            // or "BYPASS" (Ballast off: shows the problem)
 {"t":"inject","kind":"sag","depth_pu":0.7,"dur_ms":200}
 {"t":"inject","kind":"freq","df_hz":-0.2,"dur_ms":3000}
-{"t":"stress","on":true}                    // floods the ops partition (APS demo)
+{"t":"stress","on":true}                    // floods ballast-ops; its SCHED_SPORADIC budget keeps rec/ctl unaffected
 {"t":"ack","id":"EV0003"}
 {"t":"sim_racks","count":5}                 // number of simulated racks to add
 ```

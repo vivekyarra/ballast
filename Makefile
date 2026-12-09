@@ -9,13 +9,14 @@ CSTD     = -std=c11 -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE
 WARN     = -Wall -Wextra -Wno-unused-parameter
 OPT      = -O2 -g
 
-COMMON   = target/common/shm.c
+COMMON   = target/common/shm.c target/common/rt.c
 DSP      = target/dsp/dsp.c target/dsp/comtrade.c
 NET      = $(wildcard target/ops/net/*.c)
 
 PROGS    = ballast-plant ballast-rec ballast-ctl ballast-ops
 
 ifeq ($(TARGET),qnx)
+  PROGS  += ballast-dev
   CC      = qcc -Vgcc_nto$(ARCH)
   OUT     = build/qnx-$(ARCH)
   LDLIBS  = -lm -lsocket
@@ -41,7 +42,10 @@ $(OUT)/ballast-rec: target/rec/rec.c $(COMMON) $(DSP) | $(OUT)
 $(OUT)/ballast-ctl: target/ctl/ctl.c $(COMMON) $(DSP) | $(OUT)
 	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS)
 
-$(OUT)/ballast-ops: target/ops/ops.c $(COMMON) $(NET) | $(OUT)
+$(OUT)/ballast-dev: target/dev/dev.c $(COMMON) | $(OUT)
+	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS)
+
+$(OUT)/ballast-ops:target/ops/ops.c $(COMMON) $(NET) | $(OUT)
 	$(CC) $(CFLAGS) -Itarget/ops -o $@ $^ $(LDLIBS)
 
 qnx:

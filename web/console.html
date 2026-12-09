@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Ballast - Operator Console</title>
+<link rel="stylesheet" href="css/ballast.css">
+</head>
+<body class="console down">
+<header class="chdr">
+  <div class="ttl">BALLAST<small>OPERATOR CONSOLE</small></div>
+  <div class="kv"><label>FACILITY</label><b class="num" id="hP">--<small>MW</small></b></div>
+  <div class="kv"><label>PCC VOLTAGE</label><b class="num" id="hV">--<small>pu</small></b></div>
+  <div class="kv"><label>FREQUENCY</label><b class="num" id="hF">--<small>Hz</small></b></div>
+  <div class="badge neutral" id="hMode"><label>MODE</label><b>--</b></div>
+  <div class="badge neutral" id="hRt"><label>RIDE-THROUGH</label><b>--</b></div>
+  <span class="conn closed" id="conn">OFFLINE</span>
+</header>
+
+<div class="cbody">
+  <div class="ctl-col">
+    <section class="ccard">
+      <h3>Ballast mode</h3>
+      <div class="seg"><button id="mActive" class="active-m">ACTIVE</button><button id="mBypass" class="bypass-m">BYPASS</button></div>
+      <p class="hint">ACTIVE damps oscillation (power floor, staggered racks, ESS). BYPASS switches Ballast off to show the problem.</p>
+    </section>
+
+    <section class="ccard">
+      <h3>Inject voltage sag</h3>
+      <div class="row"><label>Depth (residual voltage)</label><output id="oDepth">0.70 pu</output></div>
+      <input type="range" id="rDepth" min="0.5" max="0.9" step="0.01" value="0.7">
+      <div class="row"><label>Duration</label><output id="oDur">200 ms</output></div>
+      <input type="range" id="rDur" min="50" max="1000" step="10" value="200">
+      <button class="btn go" id="bSag">INJECT VOLTAGE SAG</button>
+    </section>
+
+    <section class="ccard">
+      <h3>Inject frequency dip</h3>
+      <div class="row"><label>Deviation</label><output id="oDf">&#8722;0.20 Hz</output></div>
+      <input type="range" id="rDf" min="-0.5" max="-0.05" step="0.05" value="-0.2">
+      <div class="row"><label>Duration</label><output id="oDfDur">3.0 s</output></div>
+      <input type="range" id="rDfDur" min="500" max="10000" step="500" value="3000">
+      <button class="btn go2" id="bFreq">INJECT FREQUENCY DIP</button>
+    </section>
+
+    <section class="ccard">
+      <div class="switch"><span>Stress OPS<br><small class="hint" style="margin:0">Floods ballast-ops; its budget cap keeps rec/ctl unaffected</small></span><button class="tog" id="tStress" aria-label="Stress OPS"></button></div>
+    </section>
+
+    <section class="ccard">
+      <h3>Simulated racks</h3>
+      <div class="stepper"><button id="rMinus">&#8722;</button><output id="oRacks">5</output><button id="rPlus">+</button></div>
+      <p class="hint" id="rackHint">Phones that open /rack.html join as additional racks.</p>
+    </section>
+  </div>
+
+  <div class="view-col">
+    <section class="ccard">
+      <h3>Recorded events</h3>
+      <div class="evlist" id="evlist"><div class="vmsg" style="position:static;padding:24px">No events yet. Inject a sag to record one.</div></div>
+    </section>
+    <section class="ccard viewer">
+      <div class="vhead"><h3 id="vTitle">COMTRADE viewer</h3>
+        <button class="chipbtn on" data-zoom="full">Full record</button>
+        <button class="chipbtn" data-zoom="1">Trigger &plusmn;0.5 s</button>
+        <button class="chipbtn" data-zoom="0.1">Trigger &plusmn;100 ms</button>
+      </div>
+      <div id="scope"><canvas id="cScope"></canvas><div class="vmsg" id="vMsg">Tap an event to load its COMTRADE record.</div></div>
+      <p class="hint" id="vInfo">IEEE C37.111 ASCII. Values = a&middot;x + b per channel. Drag across the plot to read values.</p>
+    </section>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+<script src="js/common.js"></script>
+<script src="js/console.js"></script>
+</body>
+</html>
