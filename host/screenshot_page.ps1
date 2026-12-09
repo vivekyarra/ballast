@@ -1,6 +1,8 @@
-# One full-screen frame of a page in kiosk Chrome:  shot.ps1 -Url <url> -Out <png> [-Wait 15]
+# One full-screen frame of a page in kiosk Chrome:
+#   powershell -ExecutionPolicy Bypass -File host\screenshot_page.ps1 -Url <url> -Out <png> [-Wait 15]
+# Needs Chrome and ffmpeg (on PATH, or set $env:FFMPEG).
 param([string]$Url, [string]$Out, [int]$Wait = 15)
-$ff = "C:\Users\vivek\Downloads\ffmpeg-8.1.1-essentials_build\bin\ffmpeg.exe"
+$ff = if ($env:FFMPEG) { $env:FFMPEG } else { "ffmpeg" }
 $prof = Join-Path $env:TEMP "ballast-shot-kiosk"
 Start-Process "C:\Program Files\Google\Chrome\Application\chrome.exe" -ArgumentList "--user-data-dir=`"$prof`"","--no-first-run","--kiosk","--app=$Url" | Out-Null
 Start-Sleep $Wait

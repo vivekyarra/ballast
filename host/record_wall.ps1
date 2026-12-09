@@ -1,7 +1,9 @@
 # Record the control-room wall during one commissioning run on QNX.
-#   powershell -ExecutionPolicy Bypass -File media\record_wall.ps1 [-Seconds 130] [-Url http://localhost:8080/wall.html] [-Out media\wall_commissioning.mp4] [-NoRun]
-param([int]$Seconds = 130, [string]$Url = "http://localhost:8080/wall.html", [string]$Out = "media\wall_commissioning.mp4", [switch]$NoRun)
-$ff = "C:\Users\vivek\Downloads\ffmpeg-8.1.1-essentials_build\bin\ffmpeg.exe"
+#   powershell -ExecutionPolicy Bypass -File host\record_wall.ps1 [-Seconds 135] [-Url http://localhost:8080/wall.html] [-Out media\wall_commissioning.mp4] [-NoRun]
+# Needs Chrome and ffmpeg (on PATH, or set $env:FFMPEG). Don't touch the laptop while it records.
+param([int]$Seconds = 135, [string]$Url = "http://localhost:8080/wall.html", [string]$Out = "media\wall_commissioning.mp4", [switch]$NoRun)
+$ff = if ($env:FFMPEG) { $env:FFMPEG } else { "ffmpeg" }
+New-Item -ItemType Directory -Force (Split-Path -Parent $Out) | Out-Null
 $chrome = "C:\Program Files\Google\Chrome\Application\chrome.exe"
 $prof = Join-Path $env:TEMP "ballast-rec-profile"
 $p = Start-Process $chrome -ArgumentList "--user-data-dir=`"$prof`"","--no-first-run","--kiosk","--app=$Url" -PassThru
