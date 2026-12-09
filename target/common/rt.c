@@ -6,11 +6,14 @@
 #include <errno.h>
 #include <pthread.h>
 #include <sched.h>
+#include <signal.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #ifdef __QNX__
 #include <sys/neutrino.h>
+#include <sys/procmgr.h>
 #endif
 
 static uint32_t g_mask;
@@ -56,6 +59,94 @@ int bl_rt_sporadic(const char *who, int hi_prio, int low_prio, double budget_ms,
     fprintf(stderr, "%s: SCHED_SPORADIC not available on this OS; best effort\n", who);
     return ENOTSUP;
 #endif
+}
+
+int bl_rt_hires_timers(const char *who, uint64_t tolerance_ns)
+{
+#ifdef __QNX__
+    _Uint64t tol = tolerance_ns, old = 0;
+    if (procmgr_timer_tolerance(0, &tol, &old) == -1) {
+        fprintf(stderr, "%s: procmgr_timer_tolerance(%llu ns) failed (%s)\n",
+                who, (unsigned long long)tolerance_ns, strerror(errno));
+        return -1;
+    }
+    fprintf(stderr, "%s: timer tolerance %llu ns (was %llu ns) - high-resolution timers\n",
+            who, (unsigned long long)tolerance_ns, (unsigned long long)old);
+    return 0;
+#else
+    (void)who; (void)tolerance_ns;
+    return 0;
+#endif
+}
+
+static double mono_now(void)
+{
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+}
+
+int bl_tick_start(bl_tick_t *t, double period_s, int pulse_prio)
+{
+    memset(t, 0, sizeof *t);
+    t->dt = period_s;
+    t->t0 = mono_now() + period_s;
+    const char *mode = getenv("BALLAST_TICK");
+    if (mode && !strcmp(mode, "pulse") && pulse_prio <= 0) pulse_prio = 30;
+    if (mode && !strcmp(mode, "sleep")) pulse_prio = 0;
+#ifdef __QNX__
+    if (pulse_prio <= 0) return 0;
+    t->chid = ChannelCreate(_NTO_CHF_PRIVATE);
+    t->coid = (t->chid == -1) ? -1 : ConnectAttach(0, 0, t->chid, _NTO_SIDE_CHANNEL, 0);
+    if (t->coid != -1) {
+        struct sigevent ev;
+        SIGEV_PULSE_INIT(&ev, t->coid, pulse_prio, _PULSE_CODE_MINAVAIL, 0);
+        timer_t tid;
+        if (timer_create(CLOCK_MONOTONIC, &ev, &tid) == 0) {
+            struct itimerspec its;
+            its.it_value.tv_sec = (time_t)t->t0;
+            its.it_value.tv_nsec = (long)((t->t0 - (double)its.it_value.tv_sec) * 1e9);
+            its.it_interval.tv_sec = (time_t)period_s;
+            its.it_interval.tv_nsec = (long)((period_s - (double)its.it_interval.tv_sec) * 1e9);
+            if (timer_settime(tid, TIMER_ABSTIME | TIMER_PRECISE, &its, NULL) == 0) {
+                t->tid = (long)tid; t->pulse = 1;
+                return 0;
+            }
+            perror("timer_settime(TIMER_PRECISE)");
+        } else perror("timer_create");
+    }
+    fprintf(stderr, "bl_tick: pulse timer unavailable, falling back to clock_nanosleep\n");
+#else
+    (void)pulse_prio;
+#endif
+    return 0;
+}
+
+double bl_tick_wait(bl_tick_t *t)
+{
+    double sched = t->t0 + (double)t->n * t->dt;
+#ifdef __QNX__
+    if (t->pulse) {
+        struct _pulse p;
+        while (MsgReceivePulse(t->chid, &p, sizeof p, NULL) == -1 && errno == EINTR) { }
+    } else
+#endif
+    {
+        struct timespec ts;
+        ts.tv_sec = (time_t)sched;
+        ts.tv_nsec = (long)((sched - (double)ts.tv_sec) * 1e9);
+        while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL) == EINTR) { }
+    }
+    /* resynchronise: if we woke more than one period late, those ticks are gone - count them
+       as skipped and continue from the current one instead of replaying a backlog */
+    double now = mono_now();
+    uint64_t cur = (uint64_t)((now - t->t0) / t->dt);
+    if (cur > t->n) {
+        t->skipped += cur - t->n;
+        t->n = cur;
+        sched = t->t0 + (double)t->n * t->dt;
+    }
+    t->n++;
+    return sched;
 }
 
 double bl_thread_cpu_s(void)

@@ -76,6 +76,7 @@ int main(void)
     if (!S) return 1;
     S->pid_ctl = getpid();
 
+    bl_rt_hires_timers("ballast-ctl", 10000);       /* process-wide, before threads start */
     pthread_t th;
     pthread_create(&th, NULL, slow_thread, NULL);
     bl_rt_fifo("ballast-ctl/fast", 30, 0x4);       /* CPU 2 */
@@ -94,14 +95,27 @@ int main(void)
     double rt_t0 = 0, rt_next = 0;
     int    rt_ok_since_valid = 0;
 
-    double next = bl_now_s();
-    fprintf(stderr, "ballast-ctl: running (%u Hz)\n", BL_CTL_HZ);
+    bl_tick_t tick;
+    bl_tick_start(&tick, dt, 0);                    /* precise clock_nanosleep; BALLAST_TICK=pulse for timer pulses */
+    uint64_t skipped_seen = 0;
+    fprintf(stderr, "ballast-ctl: running (%u Hz, %s)\n", BL_CTL_HZ,
+            tick.pulse ? "pulse-driven precise timer" : "clock_nanosleep");
 
     while (g_run) {
-        next += dt;
-        bl_sleep_until(next);
+        double next = bl_tick_wait(&tick);         /* scheduled time of this tick */
         double now = bl_now_s();
+        if (tick.skipped != skipped_seen) {        /* ticks lost to a stall: missed deadlines */
+            atomic_fetch_add(&S->ctl_missed, tick.skipped - skipped_seen);
+            atomic_fetch_add(&S->ctl_ticks, tick.skipped - skipped_seen);
+            skipped_seen = tick.skipped;
+        }
         double cpu0 = bl_thread_cpu_s();
+        {   /* wake-up lateness relative to the scheduled tick */
+            double late_us = (now - next) * 1e6;
+            int b = late_us < 50 ? 0 : late_us < 100 ? 1 : late_us < 250 ? 2 : late_us < 500 ? 3 :
+                    late_us < 1000 ? 4 : late_us < 5000 ? 5 : 6;
+            atomic_fetch_add_explicit(&S->ctl_late_hist[b], 1, memory_order_relaxed);
+        }
 
         /* commands */
         uint32_t cs = atomic_load(&S->cmd_ctl.seq);
