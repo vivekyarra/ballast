@@ -18,7 +18,13 @@ Simulation (all modeled; nothing here is real grid data):
     in a temp directory and an `event` message.
   * Spectrum (0.1..20 Hz, 0.1 Hz bins) is computed once per second with a DFT.
 
-Usage:  python3 tools/mock_ops.py --port 8080
+Commissioning test (the video "autopilot"): {"t":"commission","action":"start"|"stop"} from a UI client
+runs 6 phases (baseline OFF, grid fault OFF, Ballast ON, grid fault ON, gateway stress, verdict), broadcasts
+{"t":"commission","status":"running",...} at ~2 Hz and a final status "done" message with results + COMTRADE
+evidence; GET /commissioning.json returns the last "done" message.  `--fast` (or BALLAST_MOCK_FAST=1)
+shortens every phase so CI finishes in seconds.
+
+Usage:  python3 tools/mock_ops.py --port 8080 [--fast]
 """
 import argparse
 import asyncio
@@ -27,6 +33,7 @@ import hashlib
 import json
 import math
 import mimetypes
+import os
 import random
 import re
 import struct
@@ -53,9 +60,29 @@ STEP_PERIOD_MS, WORK_MS, START_LEAD_MS = 1200, 700, 40
 FILLER_ACTIVE = 0.55
 STAGGER_SPAN_MS = STEP_PERIOD_MS - WORK_MS - START_LEAD_MS - 10  # offset+work stays inside the period
 
+ESS_SLEW_MW = 3.0         # max ESS change per sim tick (= 120 MW/s)
 SIM_DT = 0.025            # 40 Hz internal sim; telemetry every 2nd tick = 20 Hz
 HIST_N = 800              # 20 s of power at 40 Hz for the DFT
 N_BINS = 200              # 0.1 .. 20.0 Hz
+
+
+# ---- commissioning test (docs: commission messages) ---------------------------
+COMM_PHASES = [  # (title, caption, seconds)
+    ("Baseline, Ballast OFF",
+     "Ballast is bypassed. Every rack starts each training step together, so facility power swings.", 25),
+    ("Grid fault, Ballast OFF",
+     "A 0.7 pu voltage sag hits. Every rack's power supply jumps to backup at once.", 12),
+    ("Ballast ON",
+     "Ballast re-engages: a power floor, staggered rack starts and the battery flatten the swing.", 30),
+    ("Grid fault, Ballast ON",
+     "The same sag again. Ride-through holds the load and no rack drops off the grid.", 12),
+    ("Stress the gateway",
+     "The UI gateway is flooded with traffic. Recording and control must not notice.", 15),
+    ("Verdict",
+     "Comparing every measurement with the example limits.", 5),
+]
+COMM_FAST_S = [3, 3, 6, 3, 2, 1]          # --fast durations
+COMM_LIMITS = {"osc_mw": 5.0, "ramp_mw_s": 150.0}   # example limits for demonstration
 
 
 def clamp(x, lo, hi):
@@ -302,8 +329,20 @@ class Sim:
         self.last_telemetry = None
         self.p_grid = 100.0
         self.pending_tasks = set()
+        self.fast = False
+        self.p_prev = 100.0
+        self.dp_hist = deque([0.0] * 40, maxlen=40)   # |dP/dt| samples over the last 1 s
+        self.ramp_mw_s = 0.0
+        self.score = {"bypass": self.empty_score(), "active": self.empty_score()}
+        self.comm = None              # running test state
+        self.comm_msg = None          # last "running" message (sent to late joiners)
+        self.comm_done = {}           # last "done" message
         self.set_sim_racks(sim_racks)
         self.assign_offsets(notify=False)
+
+    @staticmethod
+    def empty_score():
+        return {"osc_mw": None, "racks_dropped": None, "ramp_mw_s": None}
 
     # ---- fleet management ---------------------------------------------------
     def free_id(self):
@@ -390,6 +429,7 @@ class Sim:
         sc = Scenario("SAG", active, depth=depth, dur_s=dur_ms / 1000.0, base_p=self.p_lp,
                       osc_amp=self.osc_amp, osc_hz=self.osc_hz or 0.833, dropped=dropped > 0)
         self.schedule_event("SAG", detail, sc)
+        return dropped
 
     def inject_freq(self, df, dur_ms):
         df, dur_ms = clamp(float(df), -1.0, 1.0), clamp(float(dur_ms), 100, 10000)
@@ -488,11 +528,14 @@ class Sim:
             if self.soc < 0.12:
                 ess_t = min(ess_t, 0.0)
         ess_t = clamp(ess_t, -ESS_MAX_MW, ESS_MAX_MW)
-        self.ess += (ess_t - self.ess) * 0.6
+        self.ess += clamp((ess_t - self.ess) * 0.6, -ESS_SLEW_MW, ESS_SLEW_MW)   # inverter slew limit
         self.soc = clamp(self.soc - self.ess * SIM_DT / 3600.0 / ESS_MWH + (0.55 - self.soc) * 0.0004 * SIM_DT, 0.05, 0.98)
         p_grid = p_raw - self.ess
         self.p_grid = p_grid
         self.p_hist.append(p_grid)
+        self.dp_hist.append(abs(p_grid - self.p_prev) / SIM_DT)
+        self.p_prev = p_grid
+        self.ramp_mw_s = max(self.dp_hist)
 
         # voltage / frequency (modeled: facility swings leak into the PCC)
         self.v += ((self.sag_depth if in_sag else 1.0) - self.v) * 0.6
@@ -517,11 +560,14 @@ class Sim:
                                 "ctl_missed": 0, "events": self.events_base + len(self.events)},
                    "ctl_exec_us": round(3.0 + random.uniform(0, 0.6) + (0.2 if self.stress else 0), 2),
                    "ctl_wcet_us": round(self.wcet, 1), "stress": self.stress,
+                   "ramp_mw_s": round(self.ramp_mw_s, 1), "score": self.score,
                    "sched": {"plant": "FIFO 40 cpumask 0x1", "rec": "FIFO 50 cpumask 0x2",
                              "ctl": "FIFO 30 cpumask 0x4", "ops": "SPORADIC 10"}}
             self.last_telemetry = tel
             if not self.quiet:
                 self.broadcast(tel)
+
+        self.comm_tick()
 
         if self.tick % 40 == 0:
             self.update_spectrum()
@@ -564,6 +610,127 @@ class Sim:
                                     (self.osc_hz, self.osc_amp, self.mode), sc)
         elif self.osc_alarm and self.osc_amp < 5.0:
             self.osc_alarm = False
+
+    # ---- commissioning test --------------------------------------------------
+    def osc_window(self, secs):
+        """Oscillation amplitude: half the peak-to-peak of facility power over the last `secs`."""
+        xs = list(self.p_hist)[-max(2, int(secs / SIM_DT)):]
+        return (max(xs) - min(xs)) / 2.0
+
+    def comm_running_msg(self, remaining=None):
+        c = self.comm
+        title, caption = ("Starting", "Preparing the facility for the test.") if c["phase"] == 0 else c["texts"][c["phase"] - 1]
+        left = max(0.0, c["end"] - self.t) if remaining is None else remaining
+        return {"t": "commission", "status": "running", "phase": c["phase"], "phases": len(c["durs"]),
+                "title": title, "caption": caption, "t_left": round(left, 1)}
+
+    def comm_send_running(self):
+        self.comm_msg = self.comm_running_msg()
+        self.broadcast(self.comm_msg)
+
+    def comm_start(self):
+        if self.comm:
+            return
+        durs = COMM_FAST_S if self.fast else [p[2] for p in COMM_PHASES]
+        self.score = {"bypass": self.empty_score(), "active": self.empty_score()}
+        self.comm = {"phase": 0, "t0": self.t, "end": self.t + (0.3 if self.fast else 1.0), "durs": durs,
+                     "texts": [(p[0], p[1]) for p in COMM_PHASES], "prev_mode": self.mode, "prev_stress": self.stress,
+                     "seq0": self.event_seq, "sag_done": False, "ramp": 0.0, "dropped": {}, "ramp_by": {}, "osc": {}}
+        self.comm_send_running()
+
+    def comm_finish(self, status):
+        c, self.comm = self.comm, None
+        self.stress = c["prev_stress"]
+        self.set_mode(c["prev_mode"])
+        self.comm_msg = None
+        return c
+
+    def comm_stop(self):
+        if not self.comm:
+            return
+        self.comm_finish("stopped")
+        self.broadcast({"t": "commission", "status": "stopped"})
+
+    def comm_enter(self, k):
+        c = self.comm
+        c["phase"], c["t0"] = k, self.t
+        c["end"] = self.t + c["durs"][k - 1]
+        c["sag_done"], c["ramp"] = False, 0.0
+        if k == 1:
+            self.set_mode("BYPASS")
+        elif k == 3:
+            self.set_mode("ACTIVE")
+        elif k == 5:
+            self.stress = True
+        elif k == 6:
+            self.stress = False
+            self.comm_verdict()
+        self.comm_send_running()
+
+    def comm_tick(self):
+        c = self.comm
+        if not c:
+            return
+        t, k = self.t, c["phase"]
+        dur = c["end"] - c["t0"]
+        if k in (1, 3):                    # steady-state phases: peak ramp over the measurement window only
+            if t >= c["end"] - min(4.0, 0.6 * dur):
+                c["ramp"] = max(c["ramp"], self.ramp_mw_s)
+        elif k in (2, 4):
+            c["ramp"] = max(c["ramp"], self.ramp_mw_s)
+            if not c["sag_done"] and t >= c["t0"] + (0.3 if self.fast else 1.0):
+                c["sag_done"] = True
+                c["dropped"][k] = self.inject_sag(0.7, 200)
+        if t >= c["end"]:
+            side = "bypass" if k in (1, 2) else "active"
+            if k in (1, 3):
+                self.score[side]["osc_mw"] = round(self.osc_window(min(2.4, dur)), 1)
+            if k in (2, 4):
+                self.score[side]["racks_dropped"] = c["dropped"].get(k, 0)
+            if k in (1, 2, 3, 4):
+                prev = c["ramp_by"].get(side, 0.0)
+                c["ramp_by"][side] = max(prev, c["ramp"])
+                self.score[side]["ramp_mw_s"] = round(c["ramp_by"][side])
+            if k == 6:
+                msg = c["done"]
+                self.comm_finish("done")
+                self.comm_done = msg
+                self.broadcast(msg)
+            else:
+                self.comm_enter(k + 1)
+        elif self.tick % 20 == 0:          # ~2 Hz progress
+            self.comm_send_running()
+
+    def comm_verdict(self):
+        c = self.comm
+        b, a = self.score["bypass"], self.score["active"]
+        new = [e for e in self.events if int(e["id"][2:]) > c["seq0"]]
+        sags = [e for e in new if e["kind"] == "SAG"]
+        def drop(was, now):
+            return "-%d%%" % round(100.0 * (was - now) / was) if was and now < was else "n/a"
+        lost, missed = 0, 0                # the mock never loses samples or misses control deadlines
+        results = [
+            {"id": "C1", "name": "Forced oscillation (Ballast ON)", "limit": "<= %.1f MW" % COMM_LIMITS["osc_mw"],
+             "measured": "%.1f MW (was %.1f MW, %s)" % (a["osc_mw"], b["osc_mw"], drop(b["osc_mw"], a["osc_mw"])),
+             "pass": a["osc_mw"] <= COMM_LIMITS["osc_mw"]},
+            {"id": "C2", "name": "Ride-through on 0.7 pu sag", "limit": "0 racks dropped",
+             "measured": "%d racks dropped (was %d)" % (a["racks_dropped"], b["racks_dropped"]),
+             "pass": a["racks_dropped"] == 0},
+            {"id": "C3", "name": "Ramp rate (99th pct, 50 ms), Ballast ON", "limit": "<= %d MW/s" % COMM_LIMITS["ramp_mw_s"],
+             "measured": "%d MW/s (was %d MW/s, %s)" % (a["ramp_mw_s"], b["ramp_mw_s"], drop(b["ramp_mw_s"], a["ramp_mw_s"])),
+             "pass": a["ramp_mw_s"] <= COMM_LIMITS["ramp_mw_s"]},
+            {"id": "C4", "name": "Disturbance records captured", "limit": ">= 2 COMTRADE",
+             "measured": "%d COMTRADE record%s written" % (len(sags), "" if len(sags) == 1 else "s"),
+             "pass": len(sags) >= 2},
+            {"id": "C5", "name": "Recorder under gateway stress", "limit": "0 samples lost",
+             "measured": "%d samples lost" % lost, "pass": lost == 0},
+            {"id": "C6", "name": "Control deadlines under stress", "limit": "0 missed",
+             "measured": "%d missed ticks" % missed, "pass": missed == 0},
+        ]
+        c["done"] = {"t": "commission", "status": "done",
+                     "verdict": "PASS" if all(r["pass"] for r in results) else "FAIL",
+                     "ts": int(time.time() * 1000), "results": results,
+                     "evidence": ["/events/%s.cfg" % e["id"] for e in new][:6]}
 
     def warm_up(self, seconds=30.0):
         for _ in range(int(seconds / SIM_DT)):
@@ -628,6 +795,8 @@ class Server:
                 respond("200 OK", f.read_bytes(), "text/plain; charset=utf-8")
             else:
                 respond("404 Not Found", b"no such event file")
+        elif path == "/commissioning.json":
+            respond("200 OK", json.dumps(self.sim.comm_done or {}).encode(), "application/json")
         elif path == "/api/status":
             respond("200 OK", json.dumps(self.sim.last_telemetry or {}).encode(), "application/json")
         else:
@@ -661,6 +830,8 @@ class Server:
         sim = self.sim
         sim.ui_clients.add(ws)
         try:
+            if sim.comm_msg:
+                ws.send(sim.comm_msg)
             if sim.last_telemetry:
                 ws.send(sim.last_telemetry)
                 ws.send({"t": "spectrum", "f0": 0.1, "df": 0.1, "amp": [round(a, 3) for a in sim.spectrum], "window_s": 20})
@@ -679,7 +850,14 @@ class Server:
     def ui_command(self, m):
         sim, t = self.sim, m.get("t")
         try:
-            if t == "set_mode":
+            if t == "commission":
+                if m.get("action") == "start":
+                    sim.comm_start()
+                elif m.get("action") == "stop":
+                    sim.comm_stop()
+            elif sim.comm and t in ("set_mode", "inject", "stress", "sim_racks"):
+                pass                           # manual controls are locked while the test runs
+            elif t == "set_mode":
                 sim.set_mode(str(m.get("mode", "")).upper())
             elif t == "inject":
                 if m.get("kind") == "sag":
@@ -739,6 +917,7 @@ async def sim_loop(sim, t_start):
 async def main_async(args):
     events_dir = Path(tempfile.mkdtemp(prefix="ballast_events_"))
     sim = Sim(events_dir, args.sim_racks)
+    sim.fast = args.fast or os.environ.get("BALLAST_MOCK_FAST", "") not in ("", "0")
     t0 = time.monotonic()
     sim.warm_up(30.0)
     server = Server(sim, args.web, events_dir)
@@ -755,6 +934,8 @@ def main():
     ap.add_argument("--port", type=int, default=8080)
     ap.add_argument("--host", default="0.0.0.0")
     ap.add_argument("--sim-racks", type=int, default=5, help="initial simulated racks (0-12)")
+    ap.add_argument("--fast", action="store_true",
+                    help="shorten the commissioning test phases (also BALLAST_MOCK_FAST=1) for CI")
     ap.add_argument("--web", default=str(Path(__file__).resolve().parent.parent / "web"))
     args = ap.parse_args()
     try:

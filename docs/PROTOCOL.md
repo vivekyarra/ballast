@@ -87,3 +87,24 @@ IEEE C37.111-2013, ASCII `.dat`. Analog channels: VA, VB, VC (kV), IA, IB, IC (k
 - Rack *timing* comes from real compute on phones; rack *power magnitudes* are modeled (or measured from a GPU, when available).
 - The grid is a model. Ballast is a prototype controller, not a certified device.
 - No QNX performance claims. Counters describe Ballast's own behaviour (samples lost, control deadlines met).
+
+## Commissioning (automated grid-interface test)
+Start it from the console (`{"t":"commission","action":"start"}`, stop with `"action":"stop"`) or on QNX with
+`echo start > /dev/ballast/commission`. While running, manual `set_mode`/`inject`/`stress` commands are ignored.
+
+Phases: 1 Baseline, Ballast OFF (25 s) · 2 Grid fault, Ballast OFF (12 s) · 3 Ballast ON (30 s) · 4 Grid fault, Ballast ON (12 s) · 5 Stress the gateway (15 s) · 6 Verdict (5 s).
+
+Server → `/ws/ui`, about 2 Hz while running:
+```json
+{"t":"commission","status":"running","phase":3,"phases":6,"title":"Ballast ON","caption":"...","t_left":12.5}
+```
+When finished (also written to `<events>/commissioning.json`, served at `GET /commissioning.json`, readable as `cat /dev/ballast/commission`):
+```json
+{"t":"commission","status":"done","verdict":"PASS","ts":1796820000000,
+ "results":[{"id":"C1","name":"Forced oscillation, Ballast ON","limit":"<= 5.0 MW","measured":"1.1 MW (OFF: 27.2 MW, -96%)","pass":true}],
+ "note":"Example limits for demonstration; set per interconnection agreement. Grid is simulated.",
+ "evidence":["/events/EV0001.cfg","/events/EV0002.cfg"]}
+```
+Criteria: C1 oscillation (Ballast ON) ≤ 5 MW · C2 0 racks lost on a 0.7 pu / 300 ms sag · C3 99th-percentile ramp over 50 ms spans (Ballast ON, steady window) ≤ 150 MW/s, peak also reported · C4 0 samples lost and faults recorded · C5 ≥ 99% of 1 kHz control wake-ups within 1 ms during gateway stress · C6 gateway priority escalation refused.
+
+Additional telemetry fields: `ramp_mw_s` (max |dP/dt| over the last second, 50 ms span), `score` (`{"bypass":{...},"active":{...}}` with `osc_mw`, `racks_dropped`, `ramp_mw_s`, null until measured), `commissioning` (bool), `escalation` (`untested`|`refused`|`ALLOWED`). GPU racks: `racks[].gpu_w` (measured watts). Rack hello may carry `"src":"gpu","rated_w":W,"idle_w":W`, followed by `{"t":"power","w":W}` messages.

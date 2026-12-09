@@ -33,6 +33,7 @@
       if (m.t === 'telemetry') onTelemetry(m);
       else if (m.t === 'spectrum') onSpectrum(m);
       else if (m.t === 'event') onEvent(m, true);
+      else if (m.t === 'commission') onCommission(m);
     },
   }, { staleMs: 3500 });
 
@@ -44,6 +45,8 @@
     BL.setText($('pBig').firstChild, BL.fmt.fix(m.p_mw, 1));
     BL.setText($('vBig').firstChild, BL.fmt.fix(m.v_pu, 3));
     BL.setText($('fBig').firstChild, BL.fmt.fix(m.f_hz, 3));
+    BL.setText($('rampBig').firstElementChild, typeof m.ramp_mw_s === 'number' ? (m.ramp_mw_s < 10 ? m.ramp_mw_s.toFixed(1) : Math.round(m.ramp_mw_s)) : '--');
+    renderScore(m.score);
     $('vBig').classList.toggle('warnc', m.v_pu < 0.9);
     $('fBig').classList.toggle('warnc', Math.abs(m.f_hz - 60) > 0.05);
 
@@ -115,13 +118,130 @@
     });
   }
 
+  /* ---------------------------------------------------------------- scoreboard */
+  const scoreRows = Array.prototype.slice.call($('stable').querySelectorAll('.sr'));
+  const SCORE_FMT = {
+    osc_mw: function (v) { return v.toFixed(1); },
+    racks_dropped: function (v) { return String(Math.round(v)); },
+    ramp_mw_s: function (v) { return String(Math.round(v)); },
+  };
+  function renderScore(sc) {
+    const off = sc && sc.bypass || {}, on = sc && sc.active || {};
+    let any = false, all = true;
+    scoreRows.forEach(function (row) {
+      const k = row.getAttribute('data-k'), f = SCORE_FMT[k];
+      const a = typeof off[k] === 'number' ? off[k] : null, b = typeof on[k] === 'number' ? on[k] : null;
+      if (a !== null || b !== null) any = true;
+      if (a === null || b === null) all = false;
+      BL.setText(row.children[1], a === null ? '--' : f(a));
+      BL.setText(row.children[2], b === null ? '--' : f(b));
+      let gain = '', cls = 'gain num';
+      if (a !== null && b !== null) {
+        if (a > 0 && b < a) { gain = '−' + Math.round((a - b) / a * 100) + '%'; cls += ' good'; }
+        else if (a === 0 && b === 0) { gain = 'none lost'; cls += ' good small'; }
+        else if (b > a) { gain = '+' + (a > 0 ? Math.round((b - a) / a * 100) + '%' : '↑'); cls += ' badg'; }
+      }
+      BL.setText(row.children[3], gain); BL.setClass(row.children[3], cls);
+      BL.setClass(row.children[1], 'off num' + (a !== null && (b === null || a > b) ? ' hot' : ''));
+      BL.setClass(row.children[2], 'on num' + (a !== null && b !== null && b < a ? ' hot' : ''));
+    });
+    BL.setText($('scoreNote'), !any ? 'no test run yet' : all ? 'last commissioning run' : 'measuring...');
+  }
+
+  /* ------------------------------------------------------- commissioning banner */
+  const cm = { shown: false, phase: -1, total: 1, tLeft: 0, at: 0, lastMsg: 0, swapTimer: null };
+  const banner = $('banner'), bnIn = $('bnIn');
+  function fillBanner(m) {
+    BL.setText($('bnPhase'), BL.commission.phaseLabel(m));
+    BL.setText($('bnTitle'), m.title || '');
+    BL.setText($('bnCap'), m.caption || '');
+    const t = (m.title || '').toUpperCase();
+    BL.setClass(banner, 'banner show' + (/OFF/.test(t) ? ' off' : /\bON\b/.test(t) ? ' on' : '') + ((m.caption || '').length > 96 ? ' long' : ''));
+  }
+  function onCommission(m) {
+    cm.lastMsg = performance.now();
+    if (m.status === 'running') {
+      hideCert();
+      cm.tLeft = typeof m.t_left === 'number' ? m.t_left : 0; cm.at = performance.now();
+      if (m.phase !== cm.phase) { cm.phase = m.phase; cm.total = Math.max(0.5, cm.tLeft); }
+      else cm.total = Math.max(cm.total, cm.tLeft);
+      if (!cm.shown) {
+        cm.shown = true; fillBanner(m); document.body.classList.add('commissioning');
+        bnIn.classList.remove('swap');
+      } else if (m.phase !== cm.shownPhase) {                  // cross-fade between phases
+        clearTimeout(cm.swapTimer);
+        bnIn.classList.add('swap');
+        cm.swapTimer = setTimeout(function () { fillBanner(m); bnIn.classList.remove('swap'); }, 320);
+      }
+      cm.shownPhase = m.phase;
+    } else {
+      endBanner();
+      if (m.status === 'done') showCert(m);
+    }
+  }
+  function endBanner() {
+    cm.shown = false; cm.phase = -1; cm.shownPhase = undefined; clearTimeout(cm.swapTimer);
+    document.body.classList.remove('commissioning'); bnIn.classList.remove('swap');
+    BL.setClass(banner, 'banner');
+  }
+  function tickBanner() {
+    if (!cm.shown) return;
+    const now = performance.now();
+    if (now - cm.lastMsg > 5000) { endBanner(); return; }       // server went quiet
+    const left = Math.max(0, cm.tLeft - (now - cm.at) / 1000);
+    $('bnBar').style.width = (100 * Math.min(1, Math.max(0, 1 - left / cm.total))).toFixed(1) + '%';
+    BL.setText($('bnLeft'), left >= 0.05 ? left.toFixed(0) + ' s' : '');
+  }
+  setInterval(tickBanner, 100);
+
+  /* --------------------------------------------------------------- certificate */
+  const certOv = $('certOv');
+  let certTimer = null;
+  const CERT_MS = 20000;
+  function showCert(m) {
+    BL.commission.renderCert($('certBox'), m);
+    const bar = $('certBar');
+    bar.style.transition = 'none'; bar.style.width = '100%';
+    certOv.classList.add('show');
+    void bar.offsetWidth;
+    bar.style.transition = 'width ' + CERT_MS + 'ms linear'; bar.style.width = '0%';
+    clearTimeout(certTimer); certTimer = setTimeout(hideCert, CERT_MS);
+  }
+  function hideCert() { clearTimeout(certTimer); certOv.classList.remove('show'); }
+  certOv.addEventListener('click', hideCert);
+
+  /* ------------------------------------------------------------- join-as-a-rack */
+  (function () {
+    const url = location.protocol + '//' + location.host + '/rack.html';
+    BL.setText($('joinUrl'), url);
+    if (location.protocol.indexOf('http') === 0) BL.qr.draw($('cQr'), url, { px: 176 });
+    if (/^(localhost|127\.|\[::1\])/.test(location.hostname)) $('join').classList.add('local');
+  })();
+
   /* ------------------------------------------------------------------ counters */
+  const tickHist = [];
   function renderCounters(m) {
     const c = m.counters || {};
     BL.setHTML($('cSamples'), BL.fmt.int(c.samples) + '<span>/</span><em class="' + (c.lost > 0 ? 'bad' : '') + '">' + BL.fmt.int(c.lost) + '</em>');
-    const onTime = c.ctl_ticks > 0 ? (100 * (1 - c.ctl_missed / c.ctl_ticks)) : null;
-    BL.setHTML($('cTicks'), BL.fmt.int(c.ctl_ticks) + '<span>/</span><em class="' + (c.ctl_missed > 0 ? 'bad' : '') + '">' + BL.fmt.int(c.ctl_missed) + '</em>' +
-      (onTime === null ? '' : '<span> · ' + onTime.toFixed(1) + '% on time</span>'));
+    /* rolling 10 s window: % of control wake-ups within 1 ms (lateness histogram buckets < 1000 us)
+       and % of ticks on time; since-boot totals stay visible as counts */
+    const now = performance.now();
+    const h = Array.isArray(m.ctl_late_hist) ? m.ctl_late_hist : null;
+    tickHist.push({ t: now, ticks: c.ctl_ticks, missed: c.ctl_missed, h: h });
+    while (tickHist.length > 2 && now - tickHist[0].t > 10000) tickHist.shift();
+    const a = tickHist[0], b = tickHist[tickHist.length - 1];
+    let win = '';
+    if (b !== a && b.ticks > a.ticks) {
+      const onT = 100 * (1 - (b.missed - a.missed) / (b.ticks - a.ticks));
+      let w1 = null;
+      if (a.h && b.h) {
+        let tot = 0, fast = 0;
+        for (let i = 0; i < b.h.length; i++) { const d = b.h[i] - a.h[i]; tot += d; if (i <= 4) fast += d; }
+        if (tot > 0) w1 = 100 * fast / tot;
+      }
+      win = '<span> · last 10 s: ' + (w1 === null ? '' : w1.toFixed(1) + '% wake ≤1 ms, ') + onT.toFixed(1) + '% on time</span>';
+    }
+    BL.setHTML($('cTicks'), BL.fmt.int(c.ctl_ticks) + '<span>/</span><em class="' + (c.ctl_missed > 0 ? 'bad' : '') + '">' + BL.fmt.int(c.ctl_missed) + '</em>' + win);
     BL.setText($('cEvents'), BL.fmt.int(c.events));
     renderSched(m);
   }

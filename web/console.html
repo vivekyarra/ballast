@@ -18,8 +18,32 @@
   <span class="conn closed" id="conn">OFFLINE</span>
 </header>
 
+<div class="cwrap">
+  <section class="ccard commcard" id="commCard">
+    <div class="commtop">
+      <div class="ctext">
+        <h3>Grid-interface commissioning test</h3>
+        <p id="commHint">Automated test, about 2.5 minutes: baseline and grid fault with Ballast OFF, then the same with Ballast ON, then a gateway stress test, then a verdict with COMTRADE evidence.</p>
+      </div>
+      <button class="btn run" id="bRun">&#9654; RUN COMMISSIONING TEST</button>
+      <button class="btn stop" id="bStop" disabled>&#9632; STOP</button>
+    </div>
+    <div class="commlive" id="commLive">
+      <div class="cl-phase"><span id="clPhase">PHASE 1/6</span><b id="clTitle"></b><em id="clLeft" class="num"></em></div>
+      <div class="cl-cap" id="clCap"></div>
+      <div class="cl-bar"><i id="clBar"></i></div>
+      <div class="cl-dots" id="clDots"></div>
+    </div>
+    <div class="commcert" id="commCert">
+      <div class="commact"><a id="aJson" href="/commissioning.json" download="commissioning.json">DOWNLOAD JSON</a><button class="chipbtn" id="bCertToggle">Hide certificate</button><span>/commissioning.json &middot; COMTRADE evidence ids are in the events list below</span></div>
+      <div id="certBox"></div>
+    </div>
+  </section>
+</div>
+
 <div class="cbody">
-  <div class="ctl-col">
+  <div class="ctl-col" id="ctlCol">
+    <div class="lockmsg" id="lockMsg">Manual controls are locked while the commissioning test runs. Use STOP to abort the test.</div>
     <section class="ccard">
       <h3>Ballast mode</h3>
       <div class="seg"><button id="mActive" class="active-m">ACTIVE</button><button id="mBypass" class="bypass-m">BYPASS</button></div>
@@ -73,6 +97,7 @@
 </div>
 <div class="toast" id="toast"></div>
 <script src="js/common.js"></script>
+<script src="js/commission.js"></script>
 <script src="js/console.js"></script>
 </body>
 </html>

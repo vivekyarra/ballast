@@ -19,8 +19,11 @@ jobs:
       - name: Unit tests (DSP/COMTRADE, HTTP/WebSocket)
         run: make test CC=gcc
 
-      - name: UI protocol test against the mock backend
+      - name: UI protocol test against the mock backend (incl. fast commissioning run)
         run: python3 tools/test_mock_client.py
+
+      - name: QR code generator (ISO 18004 vectors + independent decoder)
+        run: python3 tools/test_qr.py
 
       - name: GPU bridge (trace replay) and event analyst tests
         run: bash tests/tools/run.sh
