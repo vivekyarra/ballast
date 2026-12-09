@@ -18,11 +18,14 @@
     if (m) { const n = m[1].trim(); return n.length > 2 ? n : 'Android phone'; }
     if (/iPhone/.test(ua)) { m = ua.match(/OS (\d+)[_\d]*/); return 'iPhone' + (m ? ' iOS ' + m[1] : ''); }
     if (/iPad/.test(ua)) return 'iPad';
+    if (/Xbox/.test(ua)) return /Xbox One/.test(ua) ? 'Xbox One' : /Xbox Series/.test(ua) ? 'Xbox Series X|S' : 'Xbox';
     const br = /Edg\//.test(ua) ? 'Edge' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : 'Browser';
     const os = /Windows/.test(ua) ? 'Windows' : /Mac OS X/.test(ua) ? 'Mac' : /Linux/.test(ua) ? 'Linux' : '';
     return (br + (os ? ' on ' + os : '')).slice(0, 31);
   }
   const NAME = shortName();
+  /* ?backend=webgl2 or ?backend=js forces a compute backend (testing, or a browser whose WebGPU misbehaves) */
+  const FORCE = (location.search.match(/[?&]backend=(webgpu|webgl2|js)(?:&|$)/i) || [])[1];
 
   /* ---------------------------------------------------------------------- UI */
   function uiState() { return !R.connected ? 'down' : R.computing ? 'busy' : R.filler > 0 ? 'filler' : 'idle'; }
@@ -61,7 +64,7 @@
       s.onload = function () {
         mainEngine = new window.BLCompute.Engine(onEngine, function () { return new Promise(function (r) { setTimeout(r, 3); }); });
         engineSend = function (msg) { mainEngine.handle(msg); };
-        mainEngine.handle({ cmd: 'init' });
+        mainEngine.handle({ cmd: 'init', force: FORCE });
       };
       document.head.appendChild(s);
     };
@@ -70,7 +73,7 @@
       w.onmessage = function (e) { if (e.data.t === 'ready') { ready = true; clearTimeout(tmo); } onEngine(e.data); };
       w.onerror = function () { w.terminate(); fallback(); };
       engineSend = function (msg) { w.postMessage(msg); };
-      w.postMessage({ cmd: 'init' });
+      w.postMessage({ cmd: 'init', force: FORCE });
       tmo = setTimeout(function () { if (!ready) { w.terminate(); fallback(); } }, 9000);
     } catch (e) { fallback(); }
   }
