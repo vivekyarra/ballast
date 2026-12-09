@@ -1,0 +1,6 @@
+build/
+tests/*/build/
+tests/*/out/
+*.o
+__pycache__/
+/events/

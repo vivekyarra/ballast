@@ -1,0 +1,207 @@
+/*
+ * ballast-ctl - oscillation detection, damping and ride-through supervision.
+ *
+ * Two threads in the CTL partition:
+ *   fast  (SCHED_FIFO 30, 1 kHz): ESS damping, ride-through state machine, rack actuation,
+ *                                 deadline accounting (ticks / missed).
+ *   slow  (SCHED_FIFO 15, 1 Hz):  spectrum of facility power 0.1-20 Hz over 20 s,
+ *                                 dominant mode + alarm. Kept out of the fast loop on purpose.
+ */
+#include "../common/ballast.h"
+#include "../dsp/dsp.h"
+#include <math.h>
+#include <pthread.h>
+#include <sched.h>
+#include <signal.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+static volatile sig_atomic_t g_run = 1;
+static void on_sig(int s) { (void)s; g_run = 0; }
+static bl_shm_t *S;
+
+/* ---- tunables ---- */
+#define OSC_ALARM_MW      6.0     /* dominant mode amplitude that raises the alarm */
+#define OSC_CLEAR_MW      3.0
+#define OSC_BAND_MAX_HZ   5.0
+#define FILLER_ACTIVE     0.55    /* power floor during idle phase when damping */
+#define STAGGER_FRAC      0.6     /* fraction of the step period used to spread racks */
+#define STEP_PERIOD_MS    1250.0  /* must match ops fleet period */
+#define RT_V_LOW          0.90
+#define RT_V_OK           0.93
+#define RT_HOLD_MAX_S     0.50    /* ride-through envelope: hold racks on grid this long */
+#define RT_STAGGER_DT_S   0.05    /* if the sag outlasts the envelope: one rack per 50 ms */
+#define RT_RETURN_DT_S    0.25    /* recovery: one rack back per 250 ms */
+#define RT_RETURN_WAIT_S  1.0
+
+static void set_prio(int prio)
+{
+    struct sched_param sp = { .sched_priority = prio };
+    int r = pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
+    if (r) fprintf(stderr, "ballast-ctl: SCHED_FIFO %d unavailable (%s); running best-effort\n",
+                   prio, strerror(r));
+}
+
+/* ------------------------------------------------------------------ slow thread */
+static void *slow_thread(void *arg)
+{
+    (void)arg;
+    set_prio(15);
+    static float win[BL_PWR_FS_HZ * 20];
+    static float amp[200];
+    const size_t n = sizeof win / sizeof win[0];
+    int alarm = 0;
+    double next = bl_now_s();
+    while (g_run) {
+        next += 1.0;
+        bl_sleep_until(next);
+        uint64_t ph = atomic_load_explicit(&S->p_head, memory_order_acquire);
+        if (ph < n) continue;
+        for (size_t i = 0; i < n; i++) win[i] = S->p_ring[(ph - n + i) % BL_PWR_RING];
+        bl_spec_bank(win, n, (double)BL_PWR_FS_HZ, 0.1, 0.1, 200, amp);
+        int nb = (int)(OSC_BAND_MAX_HZ / 0.1);
+        double fpk = 0, apk = 0;
+        bl_spec_peak(amp, nb, 0.1, 0.1, &fpk, &apk);
+        memcpy(S->spectrum, amp, sizeof amp);
+        S->osc_hz = (float)fpk;
+        S->osc_amp_mw = (float)apk;
+        if (!alarm && apk > OSC_ALARM_MW) alarm = 1;
+        else if (alarm && apk < OSC_CLEAR_MW) alarm = 0;
+        atomic_store(&S->osc_alarm, (uint32_t)alarm);
+        atomic_fetch_add(&S->spectrum_seq, 1);
+    }
+    return NULL;
+}
+
+/* ------------------------------------------------------------------ fast loop */
+int main(void)
+{
+    signal(SIGINT, on_sig); signal(SIGTERM, on_sig);
+    S = bl_shm_open(0);
+    if (!S) return 1;
+    S->pid_ctl = getpid();
+
+    pthread_t th;
+    pthread_create(&th, NULL, slow_thread, NULL);
+    set_prio(30);
+
+    const double dt = 1.0 / BL_CTL_HZ;
+    double p_lp = -1.0;                 /* slow mean of grid draw (for ESS high-pass) */
+    double filler = 0.0;                /* ramped power floor */
+    double stagger = 0.0;               /* ramped stagger fraction */
+    uint32_t last_cmd = 0;
+    uint32_t prev_mode = BL_MODE_BYPASS;
+
+    /* ride-through state */
+    bl_rt_t rt = BL_RT_NORMAL;
+    double rt_t0 = 0, rt_next = 0;
+    int    rt_ok_since_valid = 0;
+
+    double next = bl_now_s();
+    fprintf(stderr, "ballast-ctl: running (%u Hz)\n", BL_CTL_HZ);
+
+    while (g_run) {
+        next += dt;
+        bl_sleep_until(next);
+        double now = bl_now_s();
+
+        /* commands */
+        uint32_t cs = atomic_load(&S->cmd_ctl.seq);
+        if (cs != last_cmd) {
+            last_cmd = cs;
+            if (S->cmd_ctl.kind == BL_CMD_SET_MODE)
+                atomic_store(&S->mode, S->cmd_ctl.a > 0.5f ? BL_MODE_ACTIVE : BL_MODE_BYPASS);
+        }
+        uint32_t mode = atomic_load(&S->mode);
+        uint32_t nr = atomic_load(&S->n_racks);
+        if (nr > BL_MAX_RACKS) nr = BL_MAX_RACKS;
+
+        /* latest sample */
+        uint64_t wh = atomic_load_explicit(&S->w_head, memory_order_acquire);
+        if (wh == 0) { atomic_fetch_add(&S->ctl_ticks, 1); continue; }
+        const bl_sample_t *sm = &S->ring[(wh - 1) % BL_RING_SAMPLES];
+        double p = sm->p_mw, v = sm->v_pu;
+
+        if (mode != prev_mode) {
+            if (mode == BL_MODE_ACTIVE) {
+                /* take ownership: bring any rack back that the native UPS logic dropped */
+                rt = BL_RT_RECOVER; rt_next = now; rt_ok_since_valid = 0;
+            }
+            prev_mode = mode;
+        }
+
+        if (mode == BL_MODE_ACTIVE) {
+            /* ---- 1. ESS damping: absorb deviation around the slow mean ---- */
+            if (p_lp < 0) p_lp = p;
+            p_lp += (p + S->ess_mw - p_lp) * (dt / 8.0);      /* mean of facility demand */
+            double demand = p + S->ess_mw;                     /* what racks+cooling draw */
+            double ess = demand - p_lp;                        /* discharge on peaks */
+            /* ---- 2. power floor + stagger, ramped (no step changes for the grid) ---- */
+            double want_f = atomic_load(&S->osc_alarm) || S->osc_amp_mw > OSC_CLEAR_MW ? FILLER_ACTIVE : FILLER_ACTIVE * 0.6;
+            filler += (want_f - filler) * (dt / 2.0);
+            stagger += (STAGGER_FRAC - stagger) * (dt / 2.0);
+
+            /* ---- 3. ride-through supervisor ---- */
+            switch (rt) {
+            case BL_RT_NORMAL:
+                if (v < RT_V_LOW) { rt = BL_RT_HOLD; rt_t0 = now; }
+                break;
+            case BL_RT_HOLD:
+                ess = BL_ESS_MAX_MW;                           /* support during the sag */
+                if (v >= RT_V_OK) { rt = BL_RT_NORMAL; }
+                else if (now - rt_t0 > RT_HOLD_MAX_S) { rt = BL_RT_STAGGER; rt_next = now; }
+                break;
+            case BL_RT_STAGGER:
+                ess = BL_ESS_MAX_MW;
+                if (now >= rt_next) {                          /* one rack to UPS per step */
+                    for (uint32_t i = 0; i < nr; i++)
+                        if (atomic_load(&S->racks[i].online) && !atomic_load(&S->racks[i].on_ups)) {
+                            atomic_store(&S->racks[i].on_ups, 1); break;
+                        }
+                    rt_next = now + RT_STAGGER_DT_S;
+                }
+                if (v >= RT_V_OK) { rt = BL_RT_RECOVER; rt_ok_since_valid = 0; }
+                break;
+            case BL_RT_RECOVER:
+                if (v < RT_V_LOW) { rt = BL_RT_HOLD; rt_t0 = now; break; }
+                if (!rt_ok_since_valid) { rt_ok_since_valid = 1; rt_next = now + RT_RETURN_WAIT_S; }
+                if (now >= rt_next) {
+                    int any = 0;
+                    for (uint32_t i = 0; i < nr; i++)
+                        if (atomic_load(&S->racks[i].on_ups)) {
+                            atomic_store(&S->racks[i].on_ups, 0); any = 1; break;
+                        }
+                    rt_next = now + RT_RETURN_DT_S;
+                    if (!any) rt = BL_RT_NORMAL;
+                }
+                break;
+            }
+            if (ess > BL_ESS_MAX_MW) ess = BL_ESS_MAX_MW;
+            if (ess < -BL_ESS_MAX_MW) ess = -BL_ESS_MAX_MW;
+            S->ess_cmd_mw = (float)ess;
+        } else {
+            p_lp = -1.0; filler = 0.0; stagger = 0.0;
+            rt = BL_RT_NORMAL;
+            S->ess_cmd_mw = 0.0f;
+        }
+        atomic_store(&S->rt_state, (uint32_t)rt);
+
+        /* ---- rack actuation (ops forwards to phones / simulated racks) ---- */
+        uint32_t k = 0;
+        for (uint32_t i = 0; i < nr; i++) {
+            bl_rack_t *r = &S->racks[i];
+            if (!atomic_load(&r->online)) continue;
+            r->filler_cmd = (float)filler;
+            r->offset_ms_cmd = (float)(stagger * STEP_PERIOD_MS * (double)k / (double)(nr ? nr : 1));
+            k++;
+        }
+
+        /* ---- deadline accounting: work must finish before the next tick ---- */
+        atomic_fetch_add(&S->ctl_ticks, 1);
+        if (bl_now_s() > next + dt) atomic_fetch_add(&S->ctl_missed, 1);
+    }
+    pthread_join(th, NULL);
+    bl_shm_close(S);
+    return 0;
+}

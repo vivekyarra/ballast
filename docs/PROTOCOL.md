@@ -1,0 +1,87 @@
+# Ballast: architecture and interface contract
+
+This file is the contract between components. Change it only together with every component it affects.
+
+## Processes (all run on QNX 8.0; also build natively on Linux for development)
+
+| Process | Role | Rate | Criticality |
+|---|---|---|---|
+| `ballast-plant` | Simulated grid + facility: point of common coupling (PCC) 3-phase waveforms, frequency, voltage; facility power = racks + cooling − energy storage (ESS); fault injection | 4800 samples/s (60 Hz × 80) | Plant model (HIL stand-in) |
+| `ballast-rec` | Disturbance recorder: consumes every sample, triggers, writes COMTRADE records, counts lost samples | every sample | **Highest**: must never lose a sample |
+| `ballast-ctl` | Oscillation detector, damping (power floor, stagger, ESS), ride-through supervisor | 1 kHz control tick | **Hard real-time** |
+| `ballast-ops` | HTTP + WebSocket gateway: serves `web/`, fleet coordinator (phone racks + simulated racks), UI telemetry, operator commands, event files | soft (20 Hz UI) | Best effort, capped |
+
+Shared state lives in one POSIX shared-memory object, `/ballast` (`target/common/ballast.h`). Commands flow UI → ops → shm mailbox → ctl/plant. On QNX, the writers also send a **pulse** to wake the readers; on Linux, readers poll.
+
+## Electrical conventions
+- Nominal: 60 Hz, 230 kV line-to-line at the PCC, values reported in **per unit** (`v_pu`) and **MW**.
+- Facility: N racks (max 16), each representing a block of GPUs. Rack power: `idle_mw + (busy_mw − idle_mw) × activity`, where activity = 1 during a training step, `filler` during the idle phase, and 0 otherwise. Defaults: busy 12 MW, idle 3 MW per rack. 8 racks give a facility of about 100 MW.
+- ESS: rating ±40 MW, 20 MWh. A positive `ess_mw` means discharging (it reduces grid draw).
+- Grid draw: `p_grid = Σ rack + cooling_mw − ess_mw`.
+
+## WebSocket endpoints (served by `ballast-ops`, default port 8080)
+
+All messages are JSON objects with a string field `"t"` (type). Timestamps `ts` are milliseconds (float), server clock, unless stated otherwise.
+
+### `/ws/rack`: one connection per phone ("rack")
+Client → server:
+```json
+{"t":"hello","name":"Pixel 7","caps":{"webgpu":true}}
+{"t":"busy","n":123,"on":true,"cts":1733800000123.4}     // step n compute started (client clock)
+{"t":"busy","n":123,"on":false,"cts":1733800000831.0}    // step n compute finished
+{"t":"pong","sts":12345.6,"cts":1733800000000.0}          // reply to ping (clock offset estimate)
+```
+Server → client:
+```json
+{"t":"welcome","rack":3,"label":"RACK-03"}
+{"t":"ping","sts":12345.6}
+{"t":"step","n":124,"start_in_ms":40,"work_ms":700,"period_ms":1200,"filler":0.0}
+{"t":"cmd","filler":0.55,"offset_ms":150,"state":"FLOOR"}  // Ballast actuation
+```
+- `step`: start real compute after `start_in_ms + offset_ms`, keep it up for `work_ms`, then go idle until the next `step`. During idle, if `filler > 0`, run filler compute at a duty cycle of `filler`.
+- The phone shows state full-screen: green = computing, dark = idle, amber = filler, red = disconnected. It shows the rack label large.
+
+### `/ws/ui`: dashboard (TV) and console (iPad)
+Server → client, about 20 Hz:
+```json
+{"t":"telemetry","ts":12345.6,
+ "p_mw":96.2,"v_pu":1.0,"f_hz":60.002,"ess_mw":-3.1,"soc":0.52,
+ "osc_amp_mw":18.4,"osc_hz":0.83,"osc_alarm":true,
+ "mode":"ACTIVE","rt_state":"NORMAL",
+ "racks":[{"id":0,"label":"RACK-00","src":"phone","name":"Pixel 7","busy":true,"p_mw":12.0,"filler":0.0,"offset_ms":0,"online":true}],
+ "counters":{"samples":123456,"lost":0,"ctl_ticks":4567,"ctl_missed":0,"events":3},
+ "parts":{"rec":40,"ctl":35,"ops":25}}
+```
+Server → client, every 1 s:
+```json
+{"t":"spectrum","f0":0.1,"df":0.1,"amp":[0.1,0.2,"..."],"window_s":20}
+{"t":"wave","fs":4800,"va":[...],"ia":[...]}   // last 2 cycles, for the scope view
+```
+On a new event:
+```json
+{"t":"event","id":"EV0003","ts":12345.6,"kind":"SAG","detail":"V=0.72 pu for 180 ms; ride-through held; 0 racks dropped","files":["/events/EV0003.cfg","/events/EV0003.dat"]}
+```
+Client → server (console):
+```json
+{"t":"set_mode","mode":"ACTIVE"}            // or "BYPASS" (Ballast off: shows the problem)
+{"t":"inject","kind":"sag","depth_pu":0.7,"dur_ms":200}
+{"t":"inject","kind":"freq","df_hz":-0.2,"dur_ms":3000}
+{"t":"stress","on":true}                    // floods the ops partition (APS demo)
+{"t":"ack","id":"EV0003"}
+{"t":"sim_racks","count":5}                 // number of simulated racks to add
+```
+
+## HTTP (ballast-ops)
+- `GET /`: redirects to `/wall.html`
+- `GET /wall.html`, `/console.html`, `/rack.html`, `/js/*`, `/css/*`: static files from `web/`
+- `GET /events/`: JSON list of events `[{"id","ts","kind","detail"}]`
+- `GET /events/<id>.cfg|.dat`: COMTRADE files
+- `GET /api/status`: last telemetry JSON
+
+## COMTRADE output (`ballast-rec`)
+IEEE C37.111-2013, ASCII `.dat`. Analog channels: VA, VB, VC (kV), IA, IB, IC (kA), P (MW), F (Hz). Digital channels: TRIG, RT_ACTIVE. 0.5 s pre-trigger, 2.0 s post-trigger, at 4800 Hz. The station name is `BALLAST`.
+
+## Honesty rules (visible in UI and README)
+- Rack *timing* comes from real compute on phones; rack *power magnitudes* are modeled (or measured from a GPU, when available).
+- The grid is a model. Ballast is a prototype controller, not a certified device.
+- No QNX performance claims. Counters describe Ballast's own behaviour (samples lost, control deadlines met).
