@@ -99,6 +99,12 @@ typedef struct {
     _Atomic uint64_t ctl_late_hist[7];
     float    clock_period_us;               /* OS timer tick in effect (QNX ClockPeriod) */
     _Atomic uint32_t commission_req;        /* incremented by ballast-dev: start a commissioning run */
+    /* control plane (QNX message passing to ballast-ctl) */
+    _Atomic uint32_t ctl_clients;           /* connected command clients */
+    _Atomic uint32_t ctl_disconnects;       /* disconnect pulses received (a client died) */
+    _Atomic uint64_t ctl_cmds;              /* commands handled via MsgSend */
+    double   ctl_last_disconnect_s;         /* bl_now_s() of the last disconnect pulse */
+    int32_t  ctl_last_cmd_prio;             /* priority the command thread ran at (inherited) */
     char     sched_desc[4][48];             /* plant, rec, ctl, ops */
     /* command mailbox (ops -> ctl/plant) */
     bl_cmd_t cmd_ctl, cmd_plant;

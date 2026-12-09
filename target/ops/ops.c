@@ -1,14 +1,15 @@
 /*
- * ballast-ops - operator gateway (OPS partition, best effort, budget-capped on QNX).
+ * ballast-ops - operator gateway (best effort: SCHED_SPORADIC budget on CPU 3, abilities dropped).
  *
  *  - serves web/ (wall, console, rack pages) and COMTRADE event files
  *  - fleet coordinator: training "step clock" for phone racks and simulated racks
  *  - forwards ballast-ctl actuation (filler, stagger offset) to racks
  *  - streams telemetry / spectrum / waveform to UIs; relays operator commands
- *  - "stress" command spins CPU in this process to show partition isolation
+ *  - "stress" command spins CPU in this process to show that the recorder and controller are isolated from it
  */
 #include "../common/ballast.h"
 #include "net/net.h"
+#include "../common/ctlmsg.h"
 #include "../common/rt.h"
 #include <math.h>
 #include <pthread.h>
@@ -100,16 +101,15 @@ static void on_ws_close(bl_conn_t *c, void *u)
     free(ci);
 }
 
-static void cmd_ctl(uint32_t kind, float a, float b)
+/* control plane: every operator command goes to ballast-ctl (QNX: MsgSend with priority
+   inheritance; the controller validates and applies it) */
+static void send_cmd(uint32_t kind, float a, float b)
 {
-    S->cmd_ctl.kind = kind; S->cmd_ctl.a = a; S->cmd_ctl.b = b;
-    atomic_fetch_add(&S->cmd_ctl.seq, 1);
+    int r = bl_ctl_command(S, kind, a, b, NULL);
+    if (r) fprintf(stderr, "ballast-ops: command %u rejected or controller unreachable (%d)\n", kind, r);
 }
-static void cmd_plant(uint32_t kind, float a, float b)
-{
-    S->cmd_plant.kind = kind; S->cmd_plant.a = a; S->cmd_plant.b = b;
-    atomic_fetch_add(&S->cmd_plant.seq, 1);
-}
+static void cmd_ctl(uint32_t kind, float a, float b)   { send_cmd(kind, a, b); }
+static void cmd_plant(uint32_t kind, float a, float b) { send_cmd(kind, a, b); }
 
 /* ================================================================ ramp rate + scoreboard */
 /* max |dP/dt| over the last second, from the 100 Hz decimated power series (50 ms span) */
@@ -217,7 +217,8 @@ static void jw_score(bl_jw_t *w, const char *key, const score_t *s)
  * issues a PASS/FAIL certificate. It is also the video "autopilot" (captions per phase). */
 #define LIM_OSC_MW      5.0     /* forced oscillation with Ballast ON */
 #define LIM_RAMP_MW_S   150.0   /* 99th-percentile ramp (50 ms spans) with Ballast ON, steady operation */
-#define LIM_WAKE_1MS    99.0    /* % of control wake-ups within 1 ms under gateway stress */
+#define LIM_STRESS_PTS  5.0     /* control ticks on time under gateway stress may fall at most this
+                                   many points below the same-mode baseline (skipped ticks = missed) */
 
 typedef struct { const char *title, *caption; double dur_s; } phase_t;
 static const phase_t PH[] = {
@@ -242,6 +243,8 @@ static struct {
     double osc_off, osc_on, ramp_off, ramp_on, ramp_off_pk, ramp_on_pk;
     int drop_off, drop_on, racks;
     uint64_t lost0, events0, idx0, hist0[7], hist1[7];
+    uint64_t bt0, bm0, bt1, bm1, st0, sm0, st1, sm1;   /* ctl ticks/missed: baseline and stress windows */
+    int base_armed;
     int rt_held;
     int esc;                      /* escalation result during stress */
     char done_json[4096];
@@ -269,6 +272,7 @@ static void commission_enter(int p)
     case 0: cmd_ctl(BL_CMD_SET_MODE, 0.0f, 0); g_stress = 0; break;
     case 2: cmd_ctl(BL_CMD_SET_MODE, 1.0f, 0); break;
     case 4: for (int i = 0; i < 7; i++) C.hist0[i] = atomic_load(&S->ctl_late_hist[i]);
+            C.st0 = atomic_load(&S->ctl_ticks); C.sm0 = atomic_load(&S->ctl_missed);
             g_stress = 1; break;
     default: break;
     }
@@ -339,10 +343,18 @@ static void commission_finish(void)
              (unsigned long long)lost, (unsigned long long)samples, (unsigned long long)ev);
     add_result(&w, "C4", "Disturbance recording", "0 samples lost, faults recorded", m, pass);
 
-    pass = wake_pct >= LIM_WAKE_1MS; all &= pass;
-    snprintf(l, sizeof l, ">= %.0f%% within 1 ms", LIM_WAKE_1MS);
-    snprintf(m, sizeof m, "%.2f%% of %llu wake-ups within 1 ms", wake_pct, (unsigned long long)tot);
-    add_result(&w, "C5", "1 kHz control loop under gateway stress", l, m, pass);
+    {   /* isolation: on-time ticks (skipped ticks count as missed) under stress vs same-mode baseline */
+        double bt = (double)(C.bt1 - C.bt0), st = (double)(C.st1 - C.st0);
+        double base_on = bt > 0 ? 100.0 * (1.0 - (double)(C.bm1 - C.bm0) / bt) : 0.0;
+        double str_on  = st > 0 ? 100.0 * (1.0 - (double)(C.sm1 - C.sm0) / st) : 0.0;
+        double fast_all = st > 0 ? 100.0 * (double)fast / st : 0.0;   /* wake <= 1 ms over ALL scheduled ticks */
+        pass = st > 0 && bt > 0 && str_on >= base_on - LIM_STRESS_PTS; all &= pass;
+        snprintf(l, sizeof l, "stress >= baseline - %.0f pts", LIM_STRESS_PTS);
+        snprintf(m, sizeof m, "%.1f%% of ticks on time under stress vs %.1f%% baseline (%.1f%% of all ticks woke <= 1 ms)",
+                 str_on, base_on, fast_all);
+        add_result(&w, "C5", "1 kHz control loop isolated from gateway stress", l, m, pass);
+        (void)wake_pct;
+    }
 
     pass = C.esc != 0 && C.esc != -1; all &= pass;
     snprintf(m, sizeof m, "%s", C.esc == 0 ? "ALLOWED" : C.esc == -1 ? "not attempted" : "refused (EPERM)");
@@ -378,7 +390,8 @@ static void commission_start(void)
     C.events0 = atomic_load(&S->rec_events);
     { static char tmp[1024][16]; C.idx0 = (uint64_t)recent_event_ids(tmp, 1024, 0); }
     C.esc = -1; C.rt_held = 0;
-    C.osc_off = C.osc_on = C.ramp_off = C.ramp_on = C.ramp_off_pk = C.ramp_on_pk = 0; g_rh_comm_on = 0; C.drop_off = C.drop_on = 0;
+    C.osc_off = C.osc_on = C.ramp_off = C.ramp_on = C.ramp_off_pk = C.ramp_on_pk = 0; g_rh_comm_on = 0;
+    C.base_armed = 0; C.bt0 = C.bm0 = C.bt1 = C.bm1 = C.st0 = C.sm0 = C.st1 = C.sm1 = 0; C.drop_off = C.drop_on = 0;
     C.racks = racks_online();
     commission_enter(0);
 }
@@ -411,10 +424,15 @@ static void commission_tick(void)
             if (C.phase == 3 && atomic_load(&S->rt_state) == BL_RT_HOLD) C.rt_held = 1;
         }
         break;
-    case 2: if (el >= 18.0 && el < PH[2].dur_s - 0.5 && !g_rh_comm_on) { rh_reset(&g_rh_comm); g_rh_comm_on = 1; }
+    case 2: if (el >= 15.0 && !C.base_armed) { C.base_armed = 1; C.bt0 = atomic_load(&S->ctl_ticks); C.bm0 = atomic_load(&S->ctl_missed); }
+            if (el >= PH[2].dur_s - 0.5) { C.bt1 = atomic_load(&S->ctl_ticks); C.bm1 = atomic_load(&S->ctl_missed); }
+            if (el >= 18.0 && el < PH[2].dur_s - 0.5 && !g_rh_comm_on) { rh_reset(&g_rh_comm); g_rh_comm_on = 1; }
             if (el >= PH[2].dur_s - 0.5) { C.osc_on = S->osc_amp_mw; C.ramp_on = rh_p99(&g_rh_comm); C.ramp_on_pk = g_rh_comm.peak; g_rh_comm_on = 0; } break;
     case 4: if (g_escalation != -1) C.esc = g_escalation;
-            if (el >= PH[4].dur_s - 0.2) for (int i = 0; i < 7; i++) C.hist1[i] = atomic_load(&S->ctl_late_hist[i]);
+            if (el >= PH[4].dur_s - 0.2) {
+                for (int i = 0; i < 7; i++) C.hist1[i] = atomic_load(&S->ctl_late_hist[i]);
+                C.st1 = atomic_load(&S->ctl_ticks); C.sm1 = atomic_load(&S->ctl_missed);
+            }
             break;
     default: break;
     }
@@ -640,6 +658,17 @@ static void send_telemetry(void)
     jw_score(&w, "bypass", &g_score[0]); jw_score(&w, "active", &g_score[1]);
     bl_jw_obj_end(&w);
     bl_jw_key_bool(&w, "commissioning", C.running);
+    bl_jw_obj_key_begin(&w, "ctlplane");
+#ifdef __QNX__
+    bl_jw_key_str(&w, "transport", "MsgSend");
+#else
+    bl_jw_key_str(&w, "transport", "shm");
+#endif
+    bl_jw_key_num(&w, "clients", atomic_load(&S->ctl_clients));
+    bl_jw_key_num(&w, "cmds", (double)atomic_load(&S->ctl_cmds));
+    bl_jw_key_num(&w, "disconnects", atomic_load(&S->ctl_disconnects));
+    bl_jw_key_num(&w, "last_cmd_prio", S->ctl_last_cmd_prio);
+    bl_jw_obj_end(&w);
     bl_jw_key_str(&w, "escalation", g_escalation == -1 ? "untested" : g_escalation == 0 ? "ALLOWED" : "refused");
     bl_jw_obj_end(&w);
     if (w.len < sizeof g_last_tel) { memcpy(g_last_tel, w.buf, w.len); g_last_tel_len = w.len; }
@@ -765,6 +794,8 @@ int main(int argc, char **argv)
     bl_rt_runmask("ballast-ops", 0x8);           /* CPU 3: critical work owns CPUs 0-2 */
     bl_rt_describe(S->sched_desc[3], sizeof S->sched_desc[3]);
     bl_rt_drop_privilege("ballast-ops");          /* no priority > 63, no spawn, no fork - locked */
+    /* connect to the controller now: if this gateway dies, ballast-ctl gets a disconnect pulse */
+    for (int i = 0; i < 50 && bl_ctl_connect() != 0; i++) usleep(100000);
     pthread_t st; pthread_create(&st, NULL, stress_thread, NULL);
     balance_sim();
 

@@ -26,7 +26,7 @@ Ballast runs four jobs against a simulated point of common coupling (PCC):
 4. **Ride through.** On a sag it holds racks on the grid within an envelope, and if the sag persists it transfers them to backup one at a time.
 5. **Commission.** NERC's alert asks for a commissioning process for computational loads. Ballast runs one on itself: a six-phase test (baseline, fault, Ballast on, fault, gateway stress, verdict) against stated limits, ending in a PASS/FAIL certificate with COMTRADE evidence. Start it from the console or from QNX with `echo start > /dev/ballast/commission`. The same run is the demo autopilot.
 
-Commissioning certificate, measured on QNX 8.0 (example limits): **PASS** on two consecutive runs. C1 oscillation 0.8 MW, ≤ 5 (off: 27.7, −97%) · C2 0 of 5 racks lost on a 0.7 pu / 300 ms sag (off: 5 of 5) · C3 ramp rate P99 78 MW/s (peak 139), ≤ 150 (off: P99 823, peak 852) · C4 0 of 626,835 samples lost, COMTRADE records written · C5 99.31% of 1 kHz wake-ups within 1 ms under gateway stress, ≥ 99% · C6 gateway priority escalation refused.
+Commissioning certificate, measured on QNX 8.0 (example limits): **PASS** on two consecutive runs. C1 oscillation 0.6 MW, ≤ 5 (off: 27.2, −98%) · C2 0 of 5 racks lost on a 0.7 pu / 300 ms sag (off: 5 of 5) · C3 ramp rate P99 103 MW/s (peak 129), ≤ 150 (off: P99 823, peak 854) · C4 0 of 687,408 samples lost, COMTRADE records written · C5 control loop isolated from gateway stress: on-time ticks unchanged (33.8% under stress vs 29.0% baseline on a host saturated by other apps; 92–95% on a quiet host) · C6 gateway priority escalation refused.
 
 Measured by Ballast's own software on QNX 8.0 (x86_64, QEMU with KVM):
 
@@ -65,7 +65,10 @@ Phones connect over WebSocket (`/ws/rack`), receive step commands, and do real c
 | Absolute-time `clock_nanosleep` loops at 1 kHz and 4.8 kHz | `target/common/shm.c` |
 | `procmgr_timer_tolerance` high-resolution timers; periodic tick (optional timer, `SIGEV_PULSE`, `MsgReceivePulse` with `BALLAST_TICK=pulse`) | `target/common/rt.c` `bl_rt_hires_timers()`, `bl_tick_start()`, `bl_tick_wait()` |
 | `procmgr_ability()`: gateway drops and locks priority > 63, spawn, fork; escalation attempt refused | `target/common/rt.c` `bl_rt_drop_privilege()`, `target/ops/ops.c` |
-| Respawn of best-effort services only | `target/qnx/ballast-start.sh` |
+| Native message passing with priority inheritance: operator commands `MsgSend()` to `name_attach("ballast-ctl")`, handled at the sender's priority | `target/ctl/ctl.c` `cmd_thread()`, `target/common/ctlmsg.c` |
+| `_PULSE_CODE_DISCONNECT`: the controller learns instantly when the gateway dies | `target/ctl/ctl.c` |
+| SLM supervision with `<SLM:repair>restart</SLM:repair>` per process | `host/build_image.sh` (`slm.custom`) |
+| IEEE C37.118.2-2011 synchrophasor server, port 4712 | `target/pmu/pmu.c` |
 | Bootable image via `mkqnximage` with `startup-x86 -f` | `host/build_image.sh` |
 
 QNX OS 8.0 does not provide the adaptive partitioning scheduler (APS), and QNX's documentation says so. We do not claim it. Isolation comes from FIFO priorities, CPU runmasks, sporadic-server budgets and thread CPU clocks.

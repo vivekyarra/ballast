@@ -9,11 +9,11 @@ CSTD     = -std=c11 -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE
 WARN     = -Wall -Wextra -Wno-unused-parameter
 OPT      = -O2 -g
 
-COMMON   = target/common/shm.c target/common/rt.c
+COMMON   = target/common/shm.c target/common/rt.c target/common/ctlmsg.c
 DSP      = target/dsp/dsp.c target/dsp/comtrade.c
 NET      = $(wildcard target/ops/net/*.c)
 
-PROGS    = ballast-plant ballast-rec ballast-ctl ballast-ops
+PROGS    = ballast-plant ballast-rec ballast-ctl ballast-ops ballast-pmu
 
 ifeq ($(TARGET),qnx)
   PROGS  += ballast-dev
@@ -51,6 +51,9 @@ $(OUT)/ballast-dev: target/dev/dev.c $(COMMON) $(HDRS) | $(OUT)
 
 $(OUT)/ballast-ops:target/ops/ops.c $(COMMON) $(NET) $(HDRS) | $(OUT)
 	$(CC) $(CFLAGS) -Itarget/ops -o $@ $(SRCS) $(LDLIBS)
+
+$(OUT)/ballast-pmu: target/pmu/pmu.c $(COMMON) $(HDRS) | $(OUT)
+	$(CC) $(CFLAGS) -o $@ $(SRCS) $(LDLIBS)
 
 qnx:
 	$(MAKE) TARGET=qnx ARCH=$(ARCH)

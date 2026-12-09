@@ -25,6 +25,9 @@ jobs:
       - name: QR code generator (ISO 18004 vectors + independent decoder)
         run: python3 tools/test_qr.py
 
+      - name: IEEE C37.118 synchrophasor stream (CRC, rates, phasor/power consistency)
+        run: bash tests/pmu/run.sh
+
       - name: GPU bridge (trace replay) and event analyst tests
         run: bash tests/tools/run.sh
 

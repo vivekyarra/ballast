@@ -1,15 +1,26 @@
 /*
  * ballast-ctl - oscillation detection, damping and ride-through supervision.
  *
- * Two threads in the CTL partition:
- *   fast  (SCHED_FIFO 30, 1 kHz): ESS damping, ride-through state machine, rack actuation,
- *                                 deadline accounting (ticks / missed).
- *   slow  (SCHED_FIFO 15, 1 Hz):  spectrum of facility power 0.1-20 Hz over 20 s,
+ * Threads:
+ *   fast  (SCHED_FIFO 90, CPU 2, 1 kHz): ESS damping, ride-through state machine, rack
+ *                                 actuation (shared-memory data plane), deadline accounting.
+ *   slow  (SCHED_FIFO 25, 1 Hz):  spectrum of facility power 0.1-20 Hz over 20 s,
  *                                 dominant mode + alarm. Kept out of the fast loop on purpose.
+ *   cmd   (QNX only): control-plane server attached as "ballast-ctl". Clients MsgSend()
+ *                     operator commands; QNX priority inheritance runs this thread at the
+ *                     sender's priority, so a command from the best-effort gateway can never
+ *                     preempt the fast loop. A _PULSE_CODE_DISCONNECT pulse tells the
+ *                     controller the instant a client (e.g. the gateway) dies.
  */
 #include "../common/ballast.h"
+#include "../common/ctlmsg.h"
 #include "../dsp/dsp.h"
 #include "../common/rt.h"
+#ifdef __QNX__
+#include <errno.h>
+#include <sys/dispatch.h>
+#include <sys/neutrino.h>
+#endif
 #include <math.h>
 #include <pthread.h>
 #include <sched.h>
@@ -36,6 +47,80 @@ static bl_shm_t *S;
 #define RT_RETURN_DT_S    0.25    /* recovery: one rack back per 250 ms */
 #define RT_RETURN_WAIT_S  1.0
 
+
+/* ------------------------------------------------------------------ command server */
+#ifdef __QNX__
+static int validate_and_apply(const bl_ctlmsg_t *m)
+{
+    switch (m->kind) {
+    case BL_CMD_NONE:                     /* connect handshake / ping */
+        return EOK;
+    case BL_CMD_SET_MODE:
+        atomic_store(&S->mode, m->a > 0.5f ? BL_MODE_ACTIVE : BL_MODE_BYPASS);
+        return EOK;
+    case BL_CMD_INJECT_SAG:
+        if (!(m->a >= 0.1f && m->a <= 0.95f && m->b >= 10.0f && m->b <= 5000.0f)) return EINVAL;
+        break;
+    case BL_CMD_INJECT_FREQ:
+        if (!(m->a >= -1.0f && m->a <= 1.0f && m->b >= 10.0f && m->b <= 20000.0f)) return EINVAL;
+        break;
+    default:
+        return EINVAL;
+    }
+    /* fault injections are forwarded to the plant model's mailbox */
+    S->cmd_plant.kind = m->kind; S->cmd_plant.a = m->a; S->cmd_plant.b = m->b;
+    atomic_fetch_add(&S->cmd_plant.seq, 1);
+    return EOK;
+}
+
+static void *cmd_thread(void *arg)
+{
+    (void)arg;
+    /* low base priority: while handling a message the thread inherits the sender's priority */
+    bl_rt_fifo("ballast-ctl/cmd", 10, 0);
+    name_attach_t *att = name_attach(NULL, BL_CTL_NAME, 0);
+    if (!att) { perror("ballast-ctl: name_attach"); return NULL; }
+    fprintf(stderr, "ballast-ctl: control plane attached as \"%s\" (MsgSend, priority inheritance)\n", BL_CTL_NAME);
+    union { uint16_t type; struct _pulse pulse; bl_ctlmsg_t cmd; char raw[256]; } msg;
+    int scoids[16]; int nsc = 0;                            /* connected client server-connections */
+    while (g_run) {
+        struct _msg_info info;
+        int rcvid = MsgReceive(att->chid, &msg, sizeof msg, &info);
+        if (rcvid == -1) continue;
+        if (rcvid == 0) {                                   /* pulse */
+            if (msg.pulse.code == _PULSE_CODE_DISCONNECT) {
+                for (int i = 0; i < nsc; i++)
+                    if (scoids[i] == msg.pulse.scoid) { scoids[i] = scoids[--nsc]; break; }
+                ConnectDetach(msg.pulse.scoid);
+                atomic_store(&S->ctl_clients, (uint32_t)nsc);
+                atomic_fetch_add(&S->ctl_disconnects, 1);
+                S->ctl_last_disconnect_s = bl_now_s();
+                fprintf(stderr, "ballast-ctl: command client gone (disconnect pulse); control continues\n");
+            }
+            continue;
+        }
+        {   /* track clients by server connection id */
+            int known = 0;
+            for (int i = 0; i < nsc; i++) if (scoids[i] == info.scoid) { known = 1; break; }
+            if (!known && nsc < 16) { scoids[nsc++] = info.scoid; atomic_store(&S->ctl_clients, (uint32_t)nsc); }
+        }
+        if (msg.type == _IO_CONNECT) {                      /* name_open() connect message */
+            MsgReply(rcvid, EOK, NULL, 0);
+            continue;
+        }
+        if (msg.type > _IO_BASE && msg.type <= _IO_MAX) { MsgError(rcvid, ENOSYS); continue; }
+        if (msg.type != BL_CTLMSG_TYPE) { MsgError(rcvid, ENOSYS); continue; }
+        int pol; struct sched_param sp;
+        pthread_getschedparam(pthread_self(), &pol, &sp);   /* the inherited priority */
+        bl_ctlreply_t r = { validate_and_apply(&msg.cmd), sp.sched_priority };
+        S->ctl_last_cmd_prio = sp.sched_priority;
+        atomic_fetch_add(&S->ctl_cmds, 1);
+        MsgReply(rcvid, EOK, &r, sizeof r);
+    }
+    name_detach(att, 0);
+    return NULL;
+}
+#endif
 
 /* ------------------------------------------------------------------ slow thread */
 static void *slow_thread(void *arg)
@@ -79,6 +164,10 @@ int main(void)
     bl_rt_hires_timers("ballast-ctl", 10000);       /* process-wide, before threads start */
     pthread_t th;
     pthread_create(&th, NULL, slow_thread, NULL);
+#ifdef __QNX__
+    pthread_t cth;
+    pthread_create(&cth, NULL, cmd_thread, NULL);
+#endif
     bl_rt_fifo("ballast-ctl/fast", 90, 0x4);       /* CPU 2 */
     bl_rt_describe(S->sched_desc[2], sizeof S->sched_desc[2]);
     double wcet = 0, exec_acc = 0; int exec_n = 0;
