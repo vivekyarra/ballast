@@ -144,7 +144,7 @@ static void write_event(const ev_t *e)
 static void *writer_thread(void *arg)
 {
     (void)arg;
-    bl_rt_fifo("ballast-rec/writer", 12, 0);
+    bl_rt_fifo("ballast-rec/writer", 20, 0);
     while (g_run) {
         pthread_mutex_lock(&q_mx);
         while (q_head == q_tail && g_run) {
@@ -195,7 +195,7 @@ int main(void)
     bl_rt_hires_timers("ballast-rec", 10000);
     pthread_t wt;
     pthread_create(&wt, NULL, writer_thread, NULL);
-    bl_rt_fifo("ballast-rec/capture", 50, 0x2);    /* CPU 1 */
+    bl_rt_fifo("ballast-rec/capture", 100, 0x2);    /* CPU 1 */
     bl_rt_describe(S->sched_desc[1], sizeof S->sched_desc[1]);
 
     uint64_t rd = atomic_load(&S->w_head);

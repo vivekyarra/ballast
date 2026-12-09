@@ -31,6 +31,7 @@ static char g_events[200] = "/tmp/ballast/events";
 static double g_t0;
 static int g_sim_wanted = 3;
 static volatile int g_stress = 0;
+static volatile int g_escalation = -1;   /* -1 untested, 0 allowed, else errno */
 
 typedef struct { int rack; int is_rack; } conn_info_t;
 static bl_conn_t *g_rack_conn[BL_MAX_RACKS];
@@ -114,8 +115,16 @@ static void *stress_thread(void *arg)
 {
     (void)arg;
     bl_rt_sporadic("ballast-ops/stress", 10, 1, 25.0, 100.0);
+    bl_rt_runmask("ballast-ops/stress", 0x8);    /* best-effort core */
     volatile double x = 0;
     for (;;) {
+        if (g_stress && g_escalation == -1) {
+            /* a compromised gateway would try to outrank the recorder/controller */
+            g_escalation = bl_rt_try_escalate(99);
+            fprintf(stderr, "ballast-ops: escalation to FIFO 99 %s\n",
+                    g_escalation ? strerror(g_escalation) : "ALLOWED");
+        }
+        if (!g_stress) g_escalation = -1;
         if (g_stress) { for (int i = 0; i < 2000000; i++) x += sqrt((double)i); }
         else usleep(50000);
     }
@@ -138,9 +147,22 @@ static void on_ws_text(bl_conn_t *c, const char *msg, size_t len, void *u)
                 for (int i = BL_MAX_RACKS - 1; i >= 0; i--)
                     if (atomic_load(&S->racks[i].online) && S->racks[i].src == BL_SRC_SIM) { free_rack(i); break; }
             }
-            int r = alloc_rack(BL_SRC_PHONE, name);
+            char src[16] = "phone";
+            bl_json_get_str(msg, "src", src, sizeof src);
+            int is_gpu = !strcmp(src, "gpu");
+            int r = alloc_rack(is_gpu ? BL_SRC_GPU : BL_SRC_PHONE, name);
             ci->rack = r;
-            if (r >= 0) g_rack_conn[r] = c;
+            if (r >= 0) {
+                g_rack_conn[r] = c;
+                if (is_gpu) {
+                    double rated = 0, idle = 0;
+                    bl_json_get_num(msg, "rated_w", &rated);
+                    bl_json_get_num(msg, "idle_w", &idle);
+                    S->racks[r].rated_w = (float)rated;
+                    S->racks[r].idle_w = (float)idle;
+                    S->racks[r].meas_w = 0; S->racks[r].meas_t = 0;
+                }
+            }
             bl_jw_t w; bl_jw_init(&w); bl_jw_obj_begin(&w);
             bl_jw_key_str(&w, "t", "welcome"); bl_jw_key_num(&w, "rack", r);
             bl_jw_key_str(&w, "label", r >= 0 ? S->racks[r].label : "FULL");
@@ -151,6 +173,12 @@ static void on_ws_text(bl_conn_t *c, const char *msg, size_t len, void *u)
             bl_json_get_num(msg, "n", &n);
             atomic_store(&S->racks[ci->rack].busy, (uint32_t)on);
             S->racks[ci->rack].step_n = (uint32_t)n;
+        } else if (!strcmp(t, "power") && ci->rack >= 0) {
+            double w = 0;
+            if (bl_json_get_num(msg, "w", &w)) {
+                S->racks[ci->rack].meas_w = (float)w;
+                S->racks[ci->rack].meas_t = bl_now_s();
+            }
         }
         return;
     }
@@ -256,6 +284,7 @@ static void send_telemetry(void)
         bl_jw_key_num(&w, "p_mw", r->p_mw);
         bl_jw_key_num(&w, "filler", r->filler_cmd);
         bl_jw_key_num(&w, "offset_ms", r->offset_ms_cmd);
+        if (r->src == BL_SRC_GPU) bl_jw_key_num(&w, "gpu_w", r->meas_w);
         bl_jw_key_bool(&w, "online", 1);
         bl_jw_obj_end(&w);
     }
@@ -278,6 +307,7 @@ static void send_telemetry(void)
     bl_jw_key_str(&w, "ctl", S->sched_desc[2]);   bl_jw_key_str(&w, "ops", S->sched_desc[3]);
     bl_jw_obj_end(&w);
     bl_jw_key_bool(&w, "stress", g_stress);
+    bl_jw_key_str(&w, "escalation", g_escalation == -1 ? "untested" : g_escalation == 0 ? "ALLOWED" : "refused");
     bl_jw_obj_end(&w);
     if (w.len < sizeof g_last_tel) { memcpy(g_last_tel, w.buf, w.len); g_last_tel_len = w.len; }
     bl_ws_broadcast(SRV, "/ws/ui", w.buf, w.len);
@@ -399,7 +429,9 @@ int main(int argc, char **argv)
 
     /* best-effort gateway: at most 25 ms of CPU per 100 ms at priority 10, then priority 1 */
     bl_rt_sporadic("ballast-ops", 10, 1, 25.0, 100.0);
+    bl_rt_runmask("ballast-ops", 0x8);           /* CPU 3: critical work owns CPUs 0-2 */
     bl_rt_describe(S->sched_desc[3], sizeof S->sched_desc[3]);
+    bl_rt_drop_privilege("ballast-ops");          /* no priority > 63, no spawn, no fork - locked */
     pthread_t st; pthread_create(&st, NULL, stress_thread, NULL);
     balance_sim();
 

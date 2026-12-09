@@ -52,6 +52,8 @@ typedef struct {
     float    filler_cmd;       /* commanded filler duty during idle (ctl -> ops) */
     float    offset_ms_cmd;    /* commanded stagger offset (ctl -> ops) */
     uint32_t step_n;
+    float    meas_w, rated_w, idle_w;   /* BL_SRC_GPU: measured GPU power and its range (W) */
+    double   meas_t;                    /* bl_now_s() of the last power sample */
     char     label[16];
     char     name[32];
 } bl_rack_t;
