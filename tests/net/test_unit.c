@@ -70,7 +70,7 @@ static void json_writer(void) {
   bl_jw_obj_end(&w);
   CHECK_STR(w.buf,
     "{\"t\":\"telemetry\",\"p_mw\":96.2,\"bad\":null,\"inf\":null,\"alarm\":true,\"samples\":123456789012,"
-    "\"amp\":[0.1,2,-3.5e+10],\"racks\":[{\"id\":0,\"online\":false},{\"name\":\"a\\\"b\\\\c\\n\\u0001\"}],"
+    "\"amp\":[0.1,2,-35000000000],\"racks\":[{\"id\":0,\"online\":false},{\"name\":\"a\\\"b\\\\c\\n\\u0001\"}],"
     "\"counters\":{\"lost\":0,\"deep\":{\"e\":[]}},\"raw\":[1,2],\"names\":[\"x\",7,[1]]}");
   /* grows past initial capacity */
   bl_jw_free(&w); bl_jw_init(&w);
@@ -78,6 +78,18 @@ static void json_writer(void) {
   for (int i = 0; i < 20000; i++) bl_jw_num(&w, i * 0.5);
   bl_jw_arr_end(&w);
   CHECK(w.len > 100000 && w.buf[w.len] == 0 && w.buf[0] == '[' && w.buf[w.len - 1] == ']');
+  bl_jw_free(&w);
+}
+
+
+/* numbers: counters and epoch-ms timestamps must survive exactly (was %.6g everywhere) */
+static void json_numbers(void) {
+  bl_jw_t w; bl_jw_init(&w);
+  bl_jw_arr_begin(&w, NULL);
+  bl_jw_num(&w, 2402327); bl_jw_num(&w, 1796843000123.0); bl_jw_num(&w, 1796843000123.25);
+  bl_jw_num(&w, 0.980123456); bl_jw_num(&w, -12.5);
+  bl_jw_arr_end(&w);
+  CHECK_STR(w.buf, "[2402327,1796843000123,1796843000123.25,0.980123,-12.5]");
   bl_jw_free(&w);
 }
 
@@ -116,6 +128,7 @@ int main(void) {
   RUN(base64_vectors);
   RUN(ws_handshake_key);
   RUN(json_writer);
+  RUN(json_numbers);
   RUN(json_reader);
   printf(g_fail ? "UNIT: FAIL (%d)\n" : "UNIT: ALL PASS\n", g_fail);
   return g_fail ? 1 : 0;

@@ -49,7 +49,7 @@
       const nApp = res.filter(function (r) { return !r.na; }).length;
       left.appendChild(el('div', 'cert-ts', BL.commission.fmtTs(doc.ts) + '  ·  ' + nPass + ' of ' + nApp + ' checks passed' +
         (nApp < res.length ? '  ·  ' + (res.length - nApp) + ' N/A' : '')));
-      if (doc.scope) left.appendChild(el('div', 'cert-ts', doc.scope));
+      if (doc.scope) left.appendChild(el('div', 'cert-scope', doc.scope));
       head.appendChild(left);
       head.appendChild(el('div', 'cert-verdict', doc.verdict || '--'));
       root.appendChild(head);

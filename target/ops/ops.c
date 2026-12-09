@@ -295,6 +295,18 @@ static void add_result(bl_jw_t *w, const char *id, const char *name, const char 
     bl_jw_obj_end(w);
 }
 
+/* 1234567 -> "1,234,567" for human-readable certificate text */
+static const char *fmt_thousands(char *out, size_t n, uint64_t v)
+{
+    char t[32]; int len = snprintf(t, sizeof t, "%llu", (unsigned long long)v), o = 0;
+    for (int i = 0; i < len && o + 2 < (int)n; i++) {
+        if (i && (len - i) % 3 == 0) out[o++] = ',';
+        out[o++] = t[i];
+    }
+    out[o] = 0;
+    return out;
+}
+
 /* criterion that only applies on QNX: shown as measured, marked N/A, not in the verdict */
 static void add_result_na(bl_jw_t *w, const char *id, const char *name, const char *limit, const char *measured)
 {
@@ -358,8 +370,9 @@ static void commission_finish(void)
     add_result(&w, "C3", "Ramp rate (99th pct, 50 ms), Ballast ON", l, m, pass);
 
     pass = lost == 0 && ev >= 2; all &= pass;
-    snprintf(m, sizeof m, "%llu lost of %llu samples; %llu COMTRADE records",
-             (unsigned long long)lost, (unsigned long long)samples, (unsigned long long)ev);
+    {   char a[32], b[32];
+        snprintf(m, sizeof m, "%s lost of %s samples; %llu COMTRADE records",
+                 fmt_thousands(a, sizeof a, lost), fmt_thousands(b, sizeof b, samples), (unsigned long long)ev); }
     add_result(&w, "C4", "Disturbance recording", "0 samples lost, faults recorded", m, pass);
 
     /* C5 and C6 test QNX scheduling and privilege mechanisms; anywhere else they are reported
@@ -701,6 +714,7 @@ static void send_telemetry(void)
     bl_jw_key_str(&w, "ctl", S->sched_desc[2]);   bl_jw_key_str(&w, "ops", S->sched_desc[3]);
     bl_jw_obj_end(&w);
     bl_jw_key_bool(&w, "stress", g_stress);
+    bl_jw_key_num(&w, "stress_cpu", g_stress_mask == CPU_CONTROLLER ? 2 : 3);   /* core the stress load runs on */
     bl_jw_key_num(&w, "ramp_mw_s", g_ramp_cur);
     bl_jw_obj_key_begin(&w, "score");
     jw_score(&w, "bypass", &g_score[0]); jw_score(&w, "active", &g_score[1]);

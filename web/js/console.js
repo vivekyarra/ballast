@@ -181,7 +181,7 @@
   }
   function onEvent(e, live) {
     if (events.some(function (x) { return x.id === e.id; })) return;
-    events.push({ id: e.id, ts: e.ts, kind: e.kind, detail: e.detail, at: live ? new Date() : null });
+    events.push({ id: e.id, ts: e.ts, kind: e.kind, detail: e.detail, at: live ? new Date() : (e.ts > 1e9 ? new Date(e.ts * 1000) : null) });
     events.sort(function (a, b) { return a.id < b.id ? -1 : 1; });
     renderEvents();
     if (live) { toast('New event ' + e.id + ' (' + e.kind + ')'); selectEvent(e.id); }
@@ -199,7 +199,7 @@
       const det = d.children[2];
       det.textContent = e.detail;
       const tm = document.createElement('span'); tm.className = 'etime';
-      tm.textContent = e.at ? BL.fmt.hms(e.at) : 'server t = ' + (e.ts / 1000).toFixed(0) + ' s';
+      tm.textContent = e.at ? BL.fmt.hms(e.at) : '--';
       det.appendChild(tm);
       d.addEventListener('click', function () { selectEvent(e.id); });
       const ab = d.children[3];

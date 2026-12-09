@@ -5,6 +5,7 @@
   const C = { cyan: '#3fb8ff', green: '#2fd27a', amber: '#ffb02e', red: '#ff4d5e', violet: '#a58bff', blue: '#5b9dff',
               dim: '#8798ab', faint: '#566478', grid: 'rgba(255,255,255,0.07)' };
   const SPAN = 60;                         // seconds of history in the traces
+  const OSC_ALARM_MW = 6, OSC_CLEAR_MW = 3;  // must match target/ctl/ctl.c
   const CH = { P: 0, ESS: 1, V: 2, F: 3, RT: 4 };
   const ts = new BL.TimeSeries(1500, 5);   // 60 s at 20 Hz + margin
   const S = { tel: null, ready: false };
@@ -62,7 +63,8 @@
     BL.setText(essb.lastChild, Math.round(m.soc * 100) + '%  ' + (m.ess_mw >= 0 ? '+' : '−') + Math.abs(m.ess_mw).toFixed(1) + ' MW');
 
     // oscillation
-    BL.setText($('oHz').firstChild, m.osc_hz > 0 ? BL.fmt.fix(m.osc_hz, 2) : '--');
+    const oscPresent = m.osc_alarm || m.osc_amp_mw >= OSC_CLEAR_MW;   /* else the "peak" is just noise */
+    BL.setText($('oHz').firstChild, oscPresent && m.osc_hz > 0 ? BL.fmt.fix(m.osc_hz, 2) : '--');
     BL.setText($('oAmp').firstChild, BL.fmt.fix(m.osc_amp_mw, 1));
     const al = $('alarm');
     BL.setClass(al, 'alarm' + (m.osc_alarm ? ' on' : ''));
@@ -96,10 +98,10 @@
       list.forEach(function (r) {
         const d = document.createElement('div');
         d.className = 'tile idle';
-        d.innerHTML = '<div class="lbl"></div><div><div class="st"><span></span><span class="src"></span></div><div class="dev"></div></div><div class="pw num"></div>';
+        d.innerHTML = '<div class="lbl"></div><div><div class="st"></div><div class="dev"></div></div><div class="tfoot"><div class="pw num"></div><span class="src"></span></div>';
         grid.appendChild(d);
-        const st = d.children[1].children[0];
-        rackEls[r.id] = { el: d, src: st.children[1], lbl: d.children[0], st: st.children[0], dev: d.children[1].children[1], pw: d.children[2] };
+        const body = d.children[1], ft = d.children[2];
+        rackEls[r.id] = { el: d, src: ft.children[1], lbl: d.children[0], st: body.children[0], dev: body.children[1], pw: ft.children[0] };
       });
     }
     const phones = list.filter(function (r) { return r.src === 'phone' && r.online; }).length;
@@ -213,7 +215,8 @@
   /* ------------------------------------------------------------- join-as-a-rack */
   (function () {
     const url = location.protocol + '//' + location.host + '/rack.html';
-    BL.setText($('joinUrl'), url);
+    const safe = url.replace(/[&<>"]/g, function (c) { return '&#' + c.charCodeAt(0) + ';'; });
+    BL.setHTML($('joinUrl'), safe.replace('/rack.html', '<wbr>/rack.html'));
     if (location.protocol.indexOf('http') === 0) BL.qr.draw($('cQr'), url, { px: 176 });
     if (/^(localhost|127\.|\[::1\])/.test(location.hostname)) $('join').classList.add('local');
   })();
@@ -222,7 +225,9 @@
   const tickHist = [];
   function renderCounters(m) {
     const c = m.counters || {};
-    BL.setHTML($('cSamples'), BL.fmt.int(c.samples) + '<span>/</span><em class="' + (c.lost > 0 ? 'bad' : '') + '">' + BL.fmt.int(c.lost) + '</em>');
+    BL.setText($('cSamples'), BL.fmt.int(c.samples));
+    BL.setText($('cLost'), BL.fmt.int(c.lost));
+    BL.setClass($('cLostCard'), 'card ' + (c.lost > 0 ? 'bad' : 'good'));
     /* rolling 10 s window: % of control wake-ups within 1 ms (lateness histogram buckets < 1000 us)
        and % of ticks on time; since-boot totals stay visible as counts */
     const now = performance.now();
@@ -230,19 +235,14 @@
     tickHist.push({ t: now, ticks: c.ctl_ticks, missed: c.ctl_missed, h: h });
     while (tickHist.length > 2 && now - tickHist[0].t > 10000) tickHist.shift();
     const a = tickHist[0], b = tickHist[tickHist.length - 1];
-    let win = '';
     if (b !== a && b.ticks > a.ticks) {
       const onT = 100 * (1 - (b.missed - a.missed) / (b.ticks - a.ticks));
-      let w1 = null;
-      if (a.h && b.h) {
-        let tot = 0, fast = 0;
-        for (let i = 0; i < b.h.length; i++) { const d = b.h[i] - a.h[i]; tot += d; if (i <= 4) fast += d; }
-        if (tot > 0) w1 = 100 * fast / tot;
-      }
-      win = '<span> · last 10 s: ' + (w1 === null ? '' : w1.toFixed(1) + '% wake ≤1 ms, ') + onT.toFixed(1) + '% on time</span>';
+      BL.setText($('cOnTime'), onT.toFixed(1));
+      BL.setClass($('cOnTimeCard'), 'card ' + (onT >= 99 ? 'good' : onT >= 90 ? 'warn' : 'bad'));
     }
-    BL.setHTML($('cTicks'), BL.fmt.int(c.ctl_ticks) + '<span>/</span><em class="' + (c.ctl_missed > 0 ? 'bad' : '') + '">' + BL.fmt.int(c.ctl_missed) + '</em>' + win);
-    BL.setText($('cEvents'), BL.fmt.int(c.events));
+    BL.setText($('cMissed'), BL.fmt.int(c.ctl_missed));
+    BL.setText($('cTicksTot'), 'of ' + BL.fmt.int(c.ctl_ticks) + ' since start');
+    BL.setText($('cEvents'), c.events ? '· ' + BL.fmt.int(c.events) + ' recorded' : '');
     renderSched(m);
   }
 
@@ -250,15 +250,22 @@
   function renderSched(m) {
     const sc = m.sched || {};
     BL.setHTML($('sched'), SCHED_ORDER.map(function (p) {
-      return '<div class="srow"><span>' + p[1] + '</span><b>' + (sc[p[0]] || '--') + '</b></div>';
+      const note = p[0] === 'ops' && m.stress && m.escalation ?
+        '<em class="' + (m.escalation === 'refused' ? 'ok' : 'bad') + '">FIFO 99 ' + (m.escalation === 'refused' ? 'refused' : m.escalation) + '</em>' : '';
+      return '<div class="srow"><span>' + p[1] + note + '</span><b>' + (sc[p[0]] || '--') + '</b></div>';
     }).join(''));
     BL.setText($('cExec'), m.ctl_exec_us === undefined ? '--' : BL.fmt.fix(m.ctl_exec_us, 1));
     BL.setText($('cWcet'), m.ctl_wcet_us === undefined ? '--' : BL.fmt.fix(m.ctl_wcet_us, 1));
+    /* thread CPU time includes time the host takes the vCPU away, so a worst case above the
+       1 ms period under virtualization is shown in amber and explained, not hidden */
+    const over = m.ctl_wcet_us > 1000;
+    BL.setClass($('cWcet'), 'num' + (over ? ' warn' : ''));
+    BL.setText($('cWcetNote'), over ? '(includes host vCPU stalls)' : '');
     const st = $('stressTag');
     BL.setClass(st, 'stress' + (m.stress ? ' on' : ''));
-    const esc = m.escalation === 'refused' ? ' · priority escalation REFUSED' :
-                m.escalation === 'ALLOWED' ? ' · escalation ALLOWED' : '';
-    BL.setText(st, m.stress ? 'STRESS ON (ops budget-capped)' + esc : 'STRESS OFF');
+    const core = m.stress_cpu === 2 ? 'CONTROLLER CORE' : 'GATEWAY CORE';
+    BL.setText(st, m.stress ? 'STRESS · ' + core : 'STRESS OFF');
+    st.title = m.stress ? 'Gateway stress load running on the ' + core.toLowerCase() : '';
   }
 
   /* -------------------------------------------------------------------- events */
@@ -270,7 +277,7 @@
   }
   function onEvent(e, live) {
     if (events.some(function (x) { return x.id === e.id; })) return;
-    events.push({ id: e.id, kind: e.kind, detail: e.detail, at: live ? new Date() : null, isNew: !!live });
+    events.push({ id: e.id, kind: e.kind, detail: e.detail, at: live ? new Date() : (e.ts > 1e9 ? new Date(e.ts * 1000) : null), isNew: !!live });
     events.sort(function (a, b) { return a.id < b.id ? -1 : 1; });
     if (live) renderEvents();
   }
@@ -295,13 +302,15 @@
     ctx.fillStyle = color || C.dim; ctx.textAlign = align || 'right'; ctx.textBaseline = 'middle';
     ctx.fillText(txt, x, y);
   }
-  function timeGrid(ctx, box, bottomLabels) {
+  function timeGrid(ctx, box, bottomLabels, labelEvery) {
     ctx.font = '600 15px Inter, Segoe UI, sans-serif';
+    const every = labelEvery || 10;
     for (let s = 0; s <= SPAN; s += 10) {
       const x = box.x + box.w * (1 - s / SPAN);
       ctx.strokeStyle = C.grid; ctx.lineWidth = 1;
       ctx.beginPath(); ctx.moveTo(Math.round(x) + .5, box.y); ctx.lineTo(Math.round(x) + .5, box.y + box.h); ctx.stroke();
-      if (bottomLabels) axisLabel(ctx, s === 0 ? 'now' : '−' + s + 's', x, box.y + box.h + 16, s === 0 ? 'right' : 'center');
+      if (bottomLabels && s % every === 0)   /* ends aligned inward so they never meet the y labels */
+        axisLabel(ctx, s === 0 ? 'now' : '−' + s + ' s', x, box.y + box.h + 16, s === 0 ? 'right' : s === SPAN ? 'left' : 'center');
     }
   }
   function hGrid(ctx, box, lo, hi, step, fmt, ymin, ymax) {
@@ -317,7 +326,13 @@
     const y = box.y + box.h - (v - ymin) / (ymax - ymin) * box.h;
     ctx.save(); ctx.setLineDash([8, 6]); ctx.strokeStyle = color; ctx.lineWidth = 1.5;
     ctx.beginPath(); ctx.moveTo(box.x, y); ctx.lineTo(box.x + box.w, y); ctx.stroke(); ctx.restore();
-    if (label) { ctx.font = '700 13px Inter, Segoe UI, sans-serif'; ctx.fillStyle = color; ctx.textAlign = 'left'; ctx.textBaseline = 'bottom'; ctx.fillText(label, box.x + 6, y - 3); }
+    if (label) {   /* right end, on a backing chip, above the line (below for a lower limit) */
+      ctx.font = '700 13px Inter, Segoe UI, sans-serif';
+      const tw = ctx.measureText(label).width, below = arguments[7] === 'below';
+      const x = box.x + box.w - tw - 8, ty = below ? y + 3 : y - 17;
+      ctx.fillStyle = 'rgba(11,17,24,0.85)'; ctx.fillRect(x - 4, ty, tw + 8, 15);
+      ctx.fillStyle = color; ctx.textAlign = 'left'; ctx.textBaseline = 'top'; ctx.fillText(label, x, ty + 1);
+    }
   }
   function rtShade(ctx, box, vbox, now) {
     ctx.fillStyle = 'rgba(255,176,46,0.16)';
@@ -369,9 +384,12 @@
     const L = 62, R = 12, T = 8, B = 24;
     const box = { x: L, y: T, w: w - L - R, h: h - T - B };
     const r = o.range(now0);
-    timeGrid(ctx, box, true);
+    timeGrid(ctx, box, true, 30);
     hGrid(ctx, box, r.tlo, r.thi, r.step, o.fmt, r.lo, r.hi);
-    o.limits.forEach(function (l) { limitLine(ctx, box, l.v, r.lo, r.hi, l.color, l.label); });
+    BL.trace(ctx, ts, ch, box, { now: now0, span: SPAN, ymin: r.lo, ymax: r.hi },
+      { color: o.color, width: 2.5, limits: o.trip });
+    o.limits.forEach(function (l) { limitLine(ctx, box, l.v, r.lo, r.hi, l.color, l.label, l.pos); });
+    return;
     BL.trace(ctx, ts, ch, box, { now: now0, span: SPAN, ymin: r.lo, ymax: r.hi },
       { color: o.color, width: 2.5, limits: o.trip });
   }
@@ -379,7 +397,7 @@
   const vOpts = {
     fmt: function (v) { return v.toFixed(1); }, color: C.green,
     range: function () { return { lo: 0.4, hi: 1.1, tlo: 0.4, thi: 1.1, step: 0.2 }; },
-    limits: [{ v: 0.9, color: C.red, label: '0.90 pu' }, { v: 1.0, color: 'rgba(255,255,255,0.18)' }],
+    limits: [{ v: 0.9, color: C.red, label: '0.90 pu', pos: 'below' }, { v: 1.0, color: 'rgba(255,255,255,0.18)' }],
     trip: { lo: 0.9, hi: 9, color: C.red },
   };
   const fOpts = {
@@ -394,14 +412,14 @@
       view.f.lo += (nr.lo - view.f.lo) * 0.12; view.f.hi += (nr.hi - view.f.hi) * 0.12;
       return { lo: view.f.lo, hi: view.f.hi, tlo: nr.lo, thi: nr.hi, step: nr.step };
     },
-    limits: [{ v: 60.05, color: C.red, label: '60.05 Hz' }, { v: 59.95, color: C.red, label: '59.95 Hz' }, { v: 60.0, color: 'rgba(255,255,255,0.18)' }],
+    limits: [{ v: 60.05, color: C.red, label: '60.05 Hz' }, { v: 59.95, color: C.red, label: '59.95 Hz', pos: 'below' }, { v: 60.0, color: 'rgba(255,255,255,0.18)' }],
     trip: { lo: 59.95, hi: 60.05, color: C.red },
   };
 
   function drawSpectrum() {
     const f = BL.fit($('cSpec')), ctx = f.ctx, w = f.w, h = f.h;
     ctx.clearRect(0, 0, w, h);
-    const L = 54, R = 10, T = 14, B = 26;
+    const L = 44, R = 14, T = 28, B = 26;
     const box = { x: L, y: T, w: w - L - R, h: h - T - B };
     const LMIN = 0.1, LMAX = 20, LR = Math.log(LMAX / LMIN);
     const X = function (fr) { return box.x + box.w * Math.log(Math.max(fr, LMIN) / LMIN) / LR; };
@@ -410,42 +428,64 @@
       spec.disp[i] += (spec.target[i] - spec.disp[i]) * 0.3;
       if (spec.disp[i] > peak) peak = spec.disp[i];
     }
-    const nr = BL.niceRange(0, Math.max(5, peak * 1.2), 4);
+    // the scale always shows the alarm threshold, so a quiet spectrum reads as "well below it"
+    const nr = BL.niceRange(0, Math.max(OSC_ALARM_MW * 1.35, peak * 1.15), 4);
     spec.ymax += (nr.hi - spec.ymax) * 0.12;
     const ymax = spec.ymax;
+    const Y = function (v) { return box.y + box.h - Math.min(v, ymax) / ymax * box.h; };
     ctx.font = '600 15px Inter, Segoe UI, sans-serif';
     for (let v = 0; v <= nr.hi + 1e-9; v += nr.step) {
-      const y = box.y + box.h - v / ymax * box.h; if (y < box.y - 1) break;
+      const y = Y(v); if (y < box.y - 1) break;
       ctx.strokeStyle = C.grid; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(box.x, Math.round(y) + .5); ctx.lineTo(box.x + box.w, Math.round(y) + .5); ctx.stroke();
       axisLabel(ctx, String(Math.round(v * 10) / 10), box.x - 8, y);
     }
-    [0.1, 0.2, 0.5, 1, 2, 5, 10, 20].forEach(function (fr) {
+    [0.1, 0.2, 0.5, 1, 2, 5, 10, 20].forEach(function (fr, k, arr) {
       const x = X(fr);
       ctx.strokeStyle = C.grid; ctx.beginPath(); ctx.moveTo(Math.round(x) + .5, box.y); ctx.lineTo(Math.round(x) + .5, box.y + box.h); ctx.stroke();
-      axisLabel(ctx, String(fr), Math.min(x, box.x + box.w - 10), box.y + box.h + 15, 'center');
+      const last = k === arr.length - 1, first = k === 0;
+      axisLabel(ctx, last ? fr + ' Hz' : String(fr), x, box.y + box.h + 15, last ? 'right' : first ? 'left' : 'center');
     });
-    axisLabel(ctx, 'Hz', box.x + box.w, box.y + box.h + 15, 'right', C.faint);
-    const m = S.tel, dom = m ? m.osc_hz : 0, alarm = m && m.osc_alarm;
-    for (let i = 0; i < 200; i++) {
-      const f0 = spec.f0 + i * spec.df;
-      const x0 = X(f0 - spec.df / 2), x1 = X(f0 + spec.df / 2);
-      const a = Math.min(spec.disp[i], ymax), bh = a / ymax * box.h;
-      if (bh < 0.5) continue;
-      const isDom = dom > 0 && Math.abs(f0 - dom) <= spec.df * 1.05;
-      ctx.fillStyle = isDom ? (alarm ? C.red : C.amber) : C.cyan;
-      const bw = Math.max(1, x1 - x0 - (x1 - x0 > 5 ? 1.5 : 0));
-      ctx.fillRect(x0, box.y + box.h - bh, bw, bh);
-    }
-    if (dom > 0.1 && m) {            // dominant-mode marker
-      const x = X(dom);
+    ctx.font = '700 12px Inter, Segoe UI, sans-serif'; ctx.fillStyle = C.faint; ctx.textAlign = 'right'; ctx.textBaseline = 'bottom';
+    ctx.textAlign = 'left'; ctx.fillText('MW', 2, box.y - 12);
+
+    const m = S.tel, alarm = !!(m && m.osc_alarm);
+    const present = !!(m && (alarm || m.osc_amp_mw >= OSC_CLEAR_MW));
+    const dom = present ? m.osc_hz : 0;
+    // spectrum: filled area + outline (bins are 0.1 Hz; on a log axis a quiet spectrum
+    // would otherwise be a few invisible slivers)
+    ctx.beginPath(); ctx.moveTo(X(spec.f0), Y(0));
+    for (let i = 0; i < 200; i++) ctx.lineTo(X(spec.f0 + i * spec.df), Y(spec.disp[i]));
+    ctx.lineTo(X(spec.f0 + 199 * spec.df), Y(0)); ctx.closePath();
+    ctx.fillStyle = 'rgba(77,208,225,0.18)'; ctx.fill();
+    ctx.beginPath();
+    for (let i = 0; i < 200; i++) { const x = X(spec.f0 + i * spec.df), y = Y(spec.disp[i]); if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y); }
+    ctx.strokeStyle = C.cyan; ctx.lineWidth = 1.6; ctx.stroke();
+    if (dom > 0) {                     // dominant mode: highlighted bin + marker
+      const i = Math.round((dom - spec.f0) / spec.df);
+      if (i >= 0 && i < 200) {
+        const x0 = X(dom - spec.df / 2), x1 = X(dom + spec.df / 2);
+        ctx.fillStyle = alarm ? C.red : C.amber;
+        ctx.fillRect(x0, Y(spec.disp[i]), Math.max(3, x1 - x0), Y(0) - Y(spec.disp[i]));
+      }
+      const x = X(dom), right = x > box.x + box.w - 110;
       ctx.save(); ctx.setLineDash([4, 4]); ctx.strokeStyle = alarm ? C.red : C.amber; ctx.lineWidth = 1.5;
       ctx.beginPath(); ctx.moveTo(x, box.y); ctx.lineTo(x, box.y + box.h); ctx.stroke(); ctx.restore();
       ctx.font = '700 17px Inter, Segoe UI, sans-serif';
-      ctx.fillStyle = alarm ? C.red : C.amber; ctx.textAlign = x > box.x + box.w - 90 ? 'right' : 'left'; ctx.textBaseline = 'top';
-      ctx.fillText(dom.toFixed(2) + ' Hz', x + (x > box.x + box.w - 90 ? -6 : 6), box.y + 2);
+      ctx.fillStyle = alarm ? C.red : C.amber; ctx.textAlign = right ? 'right' : 'left'; ctx.textBaseline = 'top';
+      ctx.fillText(dom.toFixed(2) + ' Hz', x + (right ? -6 : 6), box.y + 2);
     }
-    ctx.font = '700 13px Inter, Segoe UI, sans-serif'; ctx.fillStyle = C.faint; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
-    ctx.fillText('MW', box.x + 4, box.y - 12);
+    // alarm threshold
+    const ya = Y(OSC_ALARM_MW);
+    ctx.save(); ctx.setLineDash([6, 5]); ctx.strokeStyle = 'rgba(255,77,94,0.75)'; ctx.lineWidth = 1.2;
+    ctx.beginPath(); ctx.moveTo(box.x, ya); ctx.lineTo(box.x + box.w, ya); ctx.stroke(); ctx.restore();
+    ctx.font = '700 13px Inter, Segoe UI, sans-serif'; ctx.fillStyle = 'rgba(255,120,130,0.95)';
+    ctx.textAlign = 'right'; ctx.textBaseline = 'bottom';
+    ctx.fillText('alarm ' + OSC_ALARM_MW + ' MW', box.x + box.w - 4, ya - 3);
+    if (m && !present) {
+      ctx.font = '600 15px Inter, Segoe UI, sans-serif'; ctx.fillStyle = C.dim; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText('Largest component ' + m.osc_amp_mw.toFixed(1) + ' MW: well below the alarm threshold',
+                   box.x + box.w / 2, (ya + box.y + box.h) / 2);
+    }
   }
 
   /* ----------------------------------------------------------------- main loop */
