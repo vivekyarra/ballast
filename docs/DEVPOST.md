@@ -29,10 +29,10 @@ Measured by Ballast's own software on QNX 8.0 (x86_64, QEMU with KVM):
 
 | Scenario | Ballast off (bypass) | Ballast on |
 |---|---|---|
-| Forced oscillation at 0.80 Hz | 26-27 MW | 0.7-1.0 MW |
+| Forced oscillation at 0.80 Hz | 27.2 MW | 0.6 MW |
 | Voltage sag 0.7 pu for 300 ms | 5 of 5 racks drop to backup | 0 of 5 |
 | Recorder | hundreds of thousands of samples, 0 lost | |
-| Control loop (1 kHz) | 97.3% of ticks on time; 98.6% of wake-ups within 1 ms; 5.5 us mean control execution per tick | |
+| Control loop (1 kHz) | 92-95% of ticks within their period; 99.9% of wake-ups within 1 ms, none beyond 5 ms; 4.0 us mean execution per tick | |
 
 These timings were taken under nested virtualization (Windows, WSL2, KVM, QNX). We have not tested real hardware.
 
@@ -60,7 +60,8 @@ Phones connect over WebSocket (`/ws/rack`), receive step commands, and do real c
 | Per-thread CPU-time clocks (control execution, average and worst case) | `target/ctl/ctl.c` |
 | Priority-inheriting mutex between capture and writer threads | `target/rec/rec.c` |
 | Absolute-time `clock_nanosleep` loops at 1 kHz and 4.8 kHz | `target/common/shm.c` |
-| `procmgr_timer_tolerance` high-resolution timers; optional timer, `SIGEV_PULSE`, `MsgReceivePulse` tick | TODO: confirm file and function names before submitting |
+| `procmgr_timer_tolerance` high-resolution timers; periodic tick (optional timer, `SIGEV_PULSE`, `MsgReceivePulse` with `BALLAST_TICK=pulse`) | `target/common/rt.c` `bl_rt_hires_timers()`, `bl_tick_start()`, `bl_tick_wait()` |
+| `procmgr_ability()`: gateway drops and locks priority > 63, spawn, fork; escalation attempt refused | `target/common/rt.c` `bl_rt_drop_privilege()`, `target/ops/ops.c` |
 | Respawn of best-effort services only | `target/qnx/ballast-start.sh` |
 | Bootable image via `mkqnximage` with `startup-x86 -f` | `host/build_image.sh` |
 
@@ -73,11 +74,11 @@ QNX OS 8.0 does not provide the adaptive partitioning scheduler (APS), and QNX's
 - **The guest clock ran about 8x fast under nested KVM.** Timekeeping was wrong until we passed `startup-x86 -f` with the host TSC frequency in a patched `mkqnximage` copy.
 - **Boot waited on `/dev/hd0`.** The stock image script gave up before the disk appeared; we lengthened the wait to 60 s.
 - **A makefile header-dependency bug corrupted the shared-memory layout.** Changing `ballast.h` did not rebuild every process, so processes disagreed on struct offsets and read garbage. Fixing the dependencies cured it, and it is why the protocol file says to change contracts together.
-- **Honest timing under nested virtualization.** Early numbers were noisy, and we chose to publish what we measured (97.3% of ticks on time, not 100%) and to say where it ran, rather than quote a clean figure.
+- **Honest timing under nested virtualization.** Early numbers were noisy, and we chose to publish what we measured (92-95% of ticks within their period, not 100%) and to say where it ran, rather than quote a clean figure.
 
 ## Accomplishments we are proud of
 
-- Oscillation reduced from 26-27 MW to 0.7-1.0 MW, and 0 of 5 racks dropped on a sag that drops 5 of 5 without Ballast, all measured on QNX 8.0.
+- Oscillation reduced from 27.2 MW to 0.6 MW, and 0 of 5 racks dropped on a sag that drops 5 of 5 without Ballast, with 0 of 799,662 samples lost, all measured on QNX 8.0.
 - A recorder that accounted for hundreds of thousands of samples with none lost, writing standard COMTRADE files that open in the operator console.
 - Real compute, not a slideshow: five phones doing WebGPU work in lockstep generate the load rhythm.
 - A complete operator product, not just a controller: wall, console, event files, protocol documentation, tests and CI.
@@ -92,7 +93,7 @@ QNX OS 8.0 does not provide the adaptive partitioning scheduler (APS), and QNX's
 
 - Run on real x86 or Arm hardware and report the same counters there.
 - Replace modeled rack power with measured power from real GPUs end to end (the `gpu_bridge.py` path).
-- Message-passing between processes in place of part of the shared-memory mailbox, and a security policy limiting who may write rack commands (TODO: not implemented in this submission).
+- Message-passing between processes in place of part of the shared-memory mailbox, and a QNX security policy (secpol) limiting which process types may write rack commands; today this is enforced with root-only resource-manager permissions and procmgr_ability().
 - Commissioning-test reports from COMTRADE records.
 
 ## Build and run

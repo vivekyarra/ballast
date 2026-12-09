@@ -15,12 +15,12 @@ Pace: about 150 words per minute. Voice-over is recorded after the screen captur
 > This is Ballast in bypass: off. Facility power swings about twenty-seven megawatts at point eight hertz, the rhythm of the training step. The spectrum shows one sharp peak. Now a grid fault: voltage sags to point seven per unit for three hundred milliseconds. Every rack's power supply sees it at the same instant, and all five jump to backup together. Sixty-nine megawatts becomes nine. That is the July 2024 failure, in miniature, on a model grid.
 
 ### 3. Ballast on: 0:55-1:35 (VO: 77 words)
-**On screen:** iPad: switch mode to ACTIVE. TV: spectrum peak shrinks, trace flattens; caption "26-27 MW to 0.7-1.0 MW". Phones desynchronize, some amber (filler). Repeat the sag: phones stay green, TV shows "ride-through held, 0 racks dropped". iPad opens the COMTRADE record: waveforms with pre- and post-trigger. Caption: "IEEE C37.111 COMTRADE: the fault record NERC asks for."
+**On screen:** iPad: switch mode to ACTIVE. TV: spectrum peak shrinks, trace flattens; caption "27.2 MW to 0.6 MW". Phones desynchronize, some amber (filler). Repeat the sag: phones stay green, TV shows "ride-through held, 0 racks dropped". iPad opens the COMTRADE record: waveforms with pre- and post-trigger. Caption: "IEEE C37.111 COMTRADE: the fault record NERC asks for."
 **Voice-over:**
 > Now Ballast on. It finds the oscillation in the spectrum, then commands the racks: a power floor, so power never collapses between steps, staggered step starts, and energy storage to absorb what is left. The swing falls from twenty-seven megawatts to under one. Same sag again: zero of five racks drop. Ride-through holds. And the recorder writes a standard COMTRADE file, the fault record NERC asks for, with pre-trigger and post-trigger waveforms, opened here on the iPad.
 
 ### 4. QNX under the hood: 1:35-2:20 (VO: 110 words)
-**On screen:** Terminal (large font), SSH into the QNX guest: `cat /dev/ballast/status`, scroll to the sched lines (FIFO 40/50/30 with cpumasks, SPORADIC 10). Then `slay ballast-ops`; wait for respawn; show the recorder sample counter still rising, lost = 0. Then console: Stress ON; show counters unchanged, lost = 0. Then `echo ACTIVE > /dev/ballast/mode` and show the mode flip on the TV. Captions: "QNX 8.0 x86_64 in QEMU/KVM", "Resource manager: /dev/ballast/*", "No APS on 8.0: FIFO + runmasks + SPORADIC", "Nested virtualization: 97.3% of 1 kHz ticks on time. Real hardware not tested."
+**On screen:** Terminal (large font), SSH into the QNX guest: `cat /dev/ballast/status`, scroll to the sched lines (FIFO 80/100/90 with cpumasks, SPORADIC 10 on CPU 3). Then `slay ballast-ops`; wait for respawn; show the recorder sample counter still rising, lost = 0. Then console: Stress ON; TV shows "priority escalation REFUSED", counters unchanged, lost = 0. Then `echo ACTIVE > /dev/ballast/mode` and show the mode flip on the TV. Captions: "QNX 8.0 x86_64 in QEMU/KVM", "Resource manager: /dev/ballast/*", "No APS on 8.0: FIFO + runmasks + SPORADIC", "Nested virtualization: 99.9% of wake-ups within 1 ms. Real hardware not tested."
 **Voice-over:**
 > Under the hood this is QNX 8.0, in QEMU on this laptop. Ballast is files: cat dev ballast status shows the plant, recorder and controller each at a FIFO priority, pinned to their own cores, and the gateway on a sporadic budget of twenty-five milliseconds per hundred. QNX 8.0 has no adaptive partitioning, so we use what it does have. Kill the gateway: it respawns, and recording never stops. Flood it with load: still zero samples lost. And the mode is a file: echo ACTIVE into dev ballast mode. One honest caveat: this is nested virtualization, where ninety-seven percent of one-kilohertz control ticks land on time. Real hardware is next.
 
@@ -47,7 +47,7 @@ The windows leave a little room for on-screen actions to finish between lines. I
 **Devices and layout**
 - [ ] Five phones in a row on a stand, screens at full brightness, auto-lock and rotation off, Do Not Disturb on, each running `rack.html` and labeled RACK-00 to RACK-04.
 - [ ] TV on `wall.html`, iPad on `console.html`, laptop terminal SSH'd into the guest (`ssh -p 2222 root@localhost`), font at least 18 pt.
-- [ ] Optional: GPU laptop running `tools/gpu_bridge.py`; film as an insert only if it is stable (TODO: decide).
+- [ ] Optional: GPU laptop running `tools/gpu_bridge.py`; film as an insert only if it is stable (decide on the day: only if the GPU laptop is available).
 
 **Network and settings**
 - [ ] All devices on one 5 GHz Wi-Fi network (or the laptop as hotspot), no VPN; test from each phone before filming.

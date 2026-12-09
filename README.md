@@ -8,11 +8,15 @@ Software that flexes data-center load over *minutes* already exists. Ballast wor
 
 | | Ballast off (bypass) | Ballast on |
 |---|---|---|
-| Forced oscillation from synchronized training (0.8 Hz) | **27.1 MW** | **0.5 MW** |
+| Forced oscillation from synchronized training (0.8 Hz) | **27.2 MW** | **0.6 MW** |
 | Voltage sag 0.7 pu / 300 ms | **5 of 5 racks drop to backup** (69 → 9 MW) | **0 racks drop**: ride-through held |
-| Disturbance recording | 0 samples lost (385,689 recorded) | 0 samples lost |
+| Disturbance recording | 0 samples lost | **0 of 799,662 samples lost**, incl. under stress and while the gateway was killed |
+| Gateway tries to escalate to FIFO 99 | n/a | **refused** (EPERM, abilities dropped and locked) |
+| Non-root `echo ACTIVE > /dev/ballast/mode` | n/a | **Permission denied** |
 
-*Measured by Ballast's own software in the end-to-end scenario (`tests/e2e/scenario.py`). The grid is a model; rack timing comes from real compute; rack power is modeled.*
+*Measured on **QNX OS 8.0 x86_64 in QEMU/KVM** by Ballast's own software (`tests/e2e/scenario.py`, `host/qnx_checks.sh`). The grid is a model; rack timing comes from real compute; rack power is modeled (or measured from a GPU with `tools/gpu_bridge.py`).*
+
+**Control-loop timing (own software, nested virtualization Windows → WSL2 → KVM → QNX):** 92–95% of 1 kHz ticks complete within their period; 99.9% of wake-ups within 1 ms and none beyond 5 ms; 4.0 µs mean execution per tick. Ticks lost to the host pausing the VM are counted as missed, not hidden. Real hardware has not been tested.
 
 ## What it does
 1. **Record.** A disturbance recorder captures 3-phase voltage/current at the point of common coupling at 4,800 samples/s and writes **IEEE C37.111-2013 COMTRADE** records on sags, frequency excursions, oscillation alarms and load loss. It accounts for every sample.
@@ -22,12 +26,12 @@ Software that flexes data-center load over *minutes* already exists. Ballast wor
 
 ## Architecture (QNX OS 8.0)
 ```
- ballast-plant  FIFO 40, CPU0   grid + facility model, 4800 samples/s  ──┐ POSIX shared memory (/ballast)
- ballast-rec    FIFO 50, CPU1   recorder: capture thread never does I/O ─┤
- ballast-ctl    FIFO 30, CPU2   1 kHz damping + ride-through; analysis ──┤
-                                thread (FIFO 15) does the spectrum        │
- ballast-ops    SPORADIC 10→1   HTTP/WebSocket gateway, fleet step clock ─┤──► TV wall / iPad console / phone racks
-                (25 ms/100 ms)                                            │
+ ballast-plant  FIFO 80, CPU0   grid + facility model, 4800 samples/s  ──┐ POSIX shared memory (/ballast)
+ ballast-rec    FIFO 100,CPU1   recorder: capture thread never does I/O ─┤
+ ballast-ctl    FIFO 90, CPU2   1 kHz damping + ride-through; analysis ──┤
+                                thread (FIFO 25) does the spectrum        │
+ ballast-ops    SPORADIC 10→1,  HTTP/WebSocket gateway, fleet step clock ─┤──► TV wall / iPad console / phone racks
+                CPU3, no prio>63                                           │
  ballast-dev    resource mgr    /dev/ballast/{status,events,racks,mode} ──┘
 ```
 
@@ -38,6 +42,10 @@ Software that flexes data-center load over *minutes* already exists. Ballast wor
 | **CPU runmasks**: `ThreadCtl(_NTO_TCTL_RUNMASK)` pins plant/recorder/controller to their own cores | [`target/common/rt.c`](target/common/rt.c) `bl_rt_fifo()` |
 | **SCHED_SPORADIC** budget caps the best-effort gateway (the demo floods it; recording and control are unaffected) | [`target/common/rt.c`](target/common/rt.c) `bl_rt_sporadic()`, [`target/ops/ops.c`](target/ops/ops.c) |
 | **Per-thread CPU-time clocks**: control-loop execution time, average and worst case | [`target/ctl/ctl.c`](target/ctl/ctl.c) |
+| **`procmgr_ability()`**: the gateway drops and locks priorities above 63, spawn and fork, so even a compromised gateway cannot outrank the recorder/controller (its escalation attempt is refused) | [`target/common/rt.c`](target/common/rt.c) `bl_rt_drop_privilege()` |
+| **High-resolution timers** (`procmgr_timer_tolerance`) and a periodic tick that resynchronises after a stall; optional `timer_create` → `SIGEV_PULSE` → `MsgReceivePulse` (`BALLAST_TICK=pulse`) | [`target/common/rt.c`](target/common/rt.c) `bl_rt_hires_timers()`, `bl_tick_wait()` |
+| Root-only control file: non-root writes to `/dev/ballast/mode` are refused by the resource manager | [`target/dev/dev.c`](target/dev/dev.c) |
+| Startup customization: `startup-x86 -f <TSC Hz>` and a longer disk wait so QNX keeps correct time under nested KVM | [`host/build_image.sh`](host/build_image.sh) |
 | Priority-inheriting mutex between capture and writer threads | [`target/rec/rec.c`](target/rec/rec.c) |
 | Absolute-time `clock_nanosleep` loops at 1 kHz / 4.8 kHz | [`target/common/shm.c`](target/common/shm.c) |
 | Respawning best-effort services; critical ones untouched | [`target/qnx/ballast-start.sh`](target/qnx/ballast-start.sh) |
@@ -45,7 +53,7 @@ Software that flexes data-center load over *minutes* already exists. Ballast wor
 > **Note on QNX 8.0:** QNX OS 8.0 does **not** provide the adaptive partitioning scheduler (APS); QNX's documentation states this. Ballast isolates its critical paths with the mechanisms 8.0 *does* provide: FIFO priorities, CPU runmasks, sporadic-server budgets and thread CPU clocks.
 
 ## Build and run
-**QNX version:** QNX SDP 8.0 (QNX Everywhere, non-commercial). **Target:** x86_64 QEMU (KVM) via `mkqnximage`. **Toolchain:** `qcc` from SDP 8.0 (`gcc_ntox86_64`).
+**QNX version:** QNX SDP 8.0 (QNX Everywhere, non-commercial). **Target:** x86_64 QEMU (KVM) via `mkqnximage` (`bash host/build_image.sh run`; SSH `-p 2222`, web `:8080`). **Toolchain:** `qcc` from SDP 8.0 (`gcc_ntox86_64`).
 
 ```bash
 # 1. QNX build (on a Linux host / WSL2 with SDP 8.0 installed)
@@ -61,6 +69,13 @@ Then open, from any device on the same network:
 - `http://<host>:8080/wall.html`: control-room wall (TV)
 - `http://<host>:8080/console.html`: operator console (iPad): mode, sag/frequency injection, stress, COMTRADE viewer
 - `http://<host>:8080/rack.html`: a phone becomes a GPU rack running real WebGPU/WebGL2 compute in lockstep
+
+## Also in this repo
+- **Codelab** (qnx/codelabs format): *Turn a Real-Time System into Files with a QNX 8.0 Resource Manager*: [`codelab/markdown/qnx-resmgr-telemetry/`](codelab/markdown/qnx-resmgr-telemetry/qnx-resmgr-telemetry.md)
+- **Real GPU racks**: [`tools/gpu_bridge.py`](tools/gpu_bridge.py) streams NVML-measured watts of a real PyTorch training loop (or replays a recorded trace)
+- **Event analyst**: [`tools/event_analyst.py`](tools/event_analyst.py) turns each COMTRADE record into a NERC-style event report
+- **On-target checks**: [`host/qnx_checks.sh`](host/qnx_checks.sh) (stress, kill/respawn, access control); [`tests/e2e/scenario.py`](tests/e2e/scenario.py)
+- **Phones on Wi-Fi**: [`host/enable_lan_access.ps1`](host/enable_lan_access.ps1) (run as administrator)
 
 ## Honesty
 - The grid and the facility's electrical scale are a **model** (hardware-in-the-loop stand-in). Ballast is a **prototype controller**, not a certified protective device.
