@@ -1,0 +1,76 @@
+# Ballast: the millisecond layer between AI data centers and the grid
+
+**QNX Global Hackathon 2026 · Category: Robotics & Medical** (real-time applications where timing, safety, or reliability is critical)
+
+Thousands of GPUs training one model switch between full power and idle in lockstep. To the grid, an AI campus looks like a huge load that **oscillates**, and when a fault dips the voltage, every rack's power supply jumps to backup **at the same instant**. NERC issued a rare **Level 3 Essential Action alert** about these loads in May 2026, including **fault recording of computational loads**.
+
+Software that flexes data-center load over *minutes* already exists. Ballast works at the **sub-second** layer, where the oscillations and the mass load drops happen. That layer is hard real-time by nature, so Ballast runs on **QNX OS 8.0**.
+
+| | Ballast off (bypass) | Ballast on |
+|---|---|---|
+| Forced oscillation from synchronized training (0.8 Hz) | **27.1 MW** | **0.5 MW** |
+| Voltage sag 0.7 pu / 300 ms | **5 of 5 racks drop to backup** (69 → 9 MW) | **0 racks drop**: ride-through held |
+| Disturbance recording | 0 samples lost (385,689 recorded) | 0 samples lost |
+
+*Measured by Ballast's own software in the end-to-end scenario (`tests/e2e/scenario.py`). The grid is a model; rack timing comes from real compute; rack power is modeled.*
+
+## What it does
+1. **Record.** A disturbance recorder captures 3-phase voltage/current at the point of common coupling at 4,800 samples/s and writes **IEEE C37.111-2013 COMTRADE** records on sags, frequency excursions, oscillation alarms and load loss. It accounts for every sample.
+2. **Detect.** A spectral tracker (0.1–20 Hz, 20 s window) finds the forced oscillation that the training-step rhythm creates.
+3. **Damp.** At 1 kHz, Ballast commands the racks: a **power floor** (filler work so power doesn't collapse between steps), **staggered** step starts, and **energy storage** that absorbs the remaining swing.
+4. **Ride through.** On a voltage sag, Ballast holds the racks on the grid within an envelope, and if the sag lasts longer, it transfers racks to backup **one at a time** instead of all at once.
+
+## Architecture (QNX OS 8.0)
+```
+ ballast-plant  FIFO 40, CPU0   grid + facility model, 4800 samples/s  ──┐ POSIX shared memory (/ballast)
+ ballast-rec    FIFO 50, CPU1   recorder: capture thread never does I/O ─┤
+ ballast-ctl    FIFO 30, CPU2   1 kHz damping + ride-through; analysis ──┤
+                                thread (FIFO 15) does the spectrum        │
+ ballast-ops    SPORADIC 10→1   HTTP/WebSocket gateway, fleet step clock ─┤──► TV wall / iPad console / phone racks
+                (25 ms/100 ms)                                            │
+ ballast-dev    resource mgr    /dev/ballast/{status,events,racks,mode} ──┘
+```
+
+## Evidence of QNX use (for reviewers)
+| QNX technology | Where |
+|---|---|
+| **Resource manager** (`dispatch_*`, `resmgr_attach`, `iofunc_*`): Ballast as files, `echo ACTIVE > /dev/ballast/mode` | [`target/dev/dev.c`](target/dev/dev.c) |
+| **CPU runmasks**: `ThreadCtl(_NTO_TCTL_RUNMASK)` pins plant/recorder/controller to their own cores | [`target/common/rt.c`](target/common/rt.c) `bl_rt_fifo()` |
+| **SCHED_SPORADIC** budget caps the best-effort gateway (the demo floods it; recording and control are unaffected) | [`target/common/rt.c`](target/common/rt.c) `bl_rt_sporadic()`, [`target/ops/ops.c`](target/ops/ops.c) |
+| **Per-thread CPU-time clocks**: control-loop execution time, average and worst case | [`target/ctl/ctl.c`](target/ctl/ctl.c) |
+| Priority-inheriting mutex between capture and writer threads | [`target/rec/rec.c`](target/rec/rec.c) |
+| Absolute-time `clock_nanosleep` loops at 1 kHz / 4.8 kHz | [`target/common/shm.c`](target/common/shm.c) |
+| Respawning best-effort services; critical ones untouched | [`target/qnx/ballast-start.sh`](target/qnx/ballast-start.sh) |
+
+> **Note on QNX 8.0:** QNX OS 8.0 does **not** provide the adaptive partitioning scheduler (APS); QNX's documentation states this. Ballast isolates its critical paths with the mechanisms 8.0 *does* provide: FIFO priorities, CPU runmasks, sporadic-server budgets and thread CPU clocks.
+
+## Build and run
+**QNX version:** QNX SDP 8.0 (QNX Everywhere, non-commercial). **Target:** x86_64 QEMU (KVM) via `mkqnximage`. **Toolchain:** `qcc` from SDP 8.0 (`gcc_ntox86_64`).
+
+```bash
+# 1. QNX build (on a Linux host / WSL2 with SDP 8.0 installed)
+source ~/qnx800/qnxsdp-env.sh
+make qnx                      # -> build/qnx-x86_64/ballast-{plant,rec,ctl,ops,dev}
+
+# 2. Host build for development and CI (Linux)
+make && make test
+bash host/run_native.sh 8080 5     # then open http://localhost:8080/
+python3 tests/e2e/scenario.py      # four-phase scenario
+```
+Then open, from any device on the same network:
+- `http://<host>:8080/wall.html`: control-room wall (TV)
+- `http://<host>:8080/console.html`: operator console (iPad): mode, sag/frequency injection, stress, COMTRADE viewer
+- `http://<host>:8080/rack.html`: a phone becomes a GPU rack running real WebGPU/WebGL2 compute in lockstep
+
+## Honesty
+- The grid and the facility's electrical scale are a **model** (hardware-in-the-loop stand-in). Ballast is a **prototype controller**, not a certified protective device.
+- Rack **timing** is real compute on phones; rack **power** is modeled from busy/idle state.
+- In line with the QNX Everywhere licence, this project publishes **no benchmarks of QNX itself and no comparison with other operating systems**; all figures describe Ballast's own software.
+
+## Why it matters (sources)
+- NERC Level 3 alert on large loads (May 2026): https://www.nerc.com/newsroom/nerc-issues-level-3-alert-reliability-guideline-focused-on-large-load-challenges
+- NERC large load loss incident review (1,500 MW data-center load loss): https://nerc.com/pa/rrm/ea/Documents/Incident_Review_Large_Load_Loss.pdf
+- AI data centers and grid power challenges (review, 2026): https://arxiv.org/html/2610.09060v1
+- Forced oscillations induced by AI workloads: https://arxiv.org/pdf/2609.27698
+
+MIT License.
