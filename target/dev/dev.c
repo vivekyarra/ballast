@@ -4,6 +4,7 @@
  *   /dev/ballast/status   read : live status (text)
  *   /dev/ballast/events   read : recorded disturbances (COMTRADE index, JSON)
  *   /dev/ballast/racks    read : rack table (text)
+ *   /dev/ballast/commission read: last commissioning certificate (JSON); write "start": run it
  *   /dev/ballast/mode     read : "ACTIVE" | "BYPASS"
  *                         write: "ACTIVE" / "BYPASS"  ->  commands ballast-ctl
  *
@@ -25,8 +26,8 @@
 static bl_shm_t *S;
 static char g_events[200] = "/tmp/ballast/events";
 
-enum { N_STATUS, N_EVENTS, N_RACKS, N_MODE, N_COUNT };
-static const char *g_names[N_COUNT] = { "status", "events", "racks", "mode" };
+enum { N_STATUS, N_EVENTS, N_RACKS, N_MODE, N_COMMISSION, N_COUNT };
+static const char *g_names[N_COUNT] = { "status", "events", "racks", "mode", "commission" };
 static iofunc_attr_t g_attr[N_COUNT];
 static resmgr_connect_funcs_t g_cf;
 static resmgr_io_funcs_t g_iof;
@@ -89,6 +90,13 @@ static int render(int which, char *buf, int cap)
     case N_MODE:
         n = snprintf(buf, (size_t)cap, "%s\n", atomic_load(&S->mode) == BL_MODE_ACTIVE ? "ACTIVE" : "BYPASS");
         break;
+    case N_COMMISSION: {
+        char p[260]; snprintf(p, sizeof p, "%s/commissioning.json", g_events);
+        FILE *f = fopen(p, "rb");
+        if (!f) { n = snprintf(buf, (size_t)cap, "no commissioning run yet: echo start > /dev/ballast/commission\n"); break; }
+        n = (int)fread(buf, 1, (size_t)cap - 2, f); fclose(f);
+        buf[n++] = '\n';
+        break; }
     case N_EVENTS: {
         char p[260]; snprintf(p, sizeof p, "%s/index.json", g_events);
         FILE *f = fopen(p, "rb");
@@ -132,12 +140,19 @@ static int io_write(resmgr_context_t *ctp, io_write_t *msg, iofunc_ocb_t *ocb)
     int status = iofunc_write_verify(ctp, msg, ocb, NULL);
     if (status != EOK) return status;
     if ((msg->i.xtype & _IO_XTYPE_MASK) != _IO_XTYPE_NONE) return ENOSYS;
-    if (which_of(ocb) != N_MODE) return EROFS;
+    int which = which_of(ocb);
+    if (which != N_MODE && which != N_COMMISSION) return EROFS;
     char in[32] = "";
     size_t n = _IO_WRITE_GET_NBYTES(msg);
     size_t take = n < sizeof in - 1 ? n : sizeof in - 1;
     if (resmgr_msgget(ctp, in, take, sizeof(msg->i)) == -1) return errno;
     in[take] = 0;
+    if (which == N_COMMISSION) {
+        if (strncasecmp(in, "start", 5)) return EINVAL;
+        atomic_fetch_add(&S->commission_req, 1);
+        _IO_SET_WRITE_NBYTES(ctp, n);
+        return EOK;
+    }
     float v;
     if (!strncasecmp(in, "ACTIVE", 6)) v = 1.0f;
     else if (!strncasecmp(in, "BYPASS", 6)) v = 0.0f;
@@ -167,7 +182,7 @@ int main(void)
     g_iof.write = io_write;
 
     for (int i = 0; i < N_COUNT; i++) {
-        iofunc_attr_init(&g_attr[i], S_IFNAM | (i == N_MODE ? 0600 : 0444), NULL, NULL);
+        iofunc_attr_init(&g_attr[i], S_IFNAM | (i == N_MODE || i == N_COMMISSION ? 0600 : 0444), NULL, NULL);
         char path[64];
         snprintf(path, sizeof path, "/dev/ballast/%s", g_names[i]);
         if (resmgr_attach(dpp, &rattr, path, _FTYPE_ANY, 0, &g_cf, &g_iof, &g_attr[i]) == -1) {

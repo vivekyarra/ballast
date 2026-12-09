@@ -21,11 +21,12 @@
       BL.setClass($('conn'), 'conn ' + s);
       BL.setText($('conn'), s === 'open' ? 'LIVE' : s === 'connecting' ? 'CONNECTING' : 'OFFLINE');
       document.body.classList.toggle('down', s !== 'open');
-      if (s === 'open') loadEvents();
+      if (s === 'open') { loadEvents(); loadCommission(); }
     },
     onmessage: function (m) {
       if (m.t === 'telemetry') onTelemetry(m);
       else if (m.t === 'event') onEvent(m, true);
+      else if (m.t === 'commission') onCommission(m);
     },
   }, { staleMs: 4000 });
   const send = function (o) { return conn.send(o); };
@@ -55,6 +56,75 @@
     }
     BL.setText($('rackHint'), S.phones + ' phone rack' + (S.phones === 1 ? '' : 's') + ' connected · ' + racks.length + ' racks total (max 16)');
   }
+
+  /* ============================================================ commissioning */
+  const K = { running: false, phase: 0, phases: 6, total: 1, tLeft: 0, at: 0, lastMsg: 0, starting: -1e9 };
+  const dots = $('clDots');
+  for (let i = 0; i < 6; i++) dots.appendChild(document.createElement('i'));
+  const lockables = Array.prototype.slice.call(document.querySelectorAll('#ctlCol button, #ctlCol input'));
+
+  function setLocked(on) {
+    $('ctlCol').classList.toggle('locked', on);
+    lockables.forEach(function (e) { e.disabled = on; });
+  }
+  function renderCommButtons() {
+    const busy = K.running || performance.now() - K.starting < 2500;
+    $('bRun').disabled = busy;
+    $('bStop').disabled = !K.running;
+    $('commCard').classList.toggle('running', K.running);
+  }
+  function onCommission(m) {
+    K.lastMsg = performance.now();
+    if (m.status === 'running') {
+      const first = !K.running;
+      K.running = true; K.phase = m.phase; K.phases = m.phases || 6;
+      K.tLeft = typeof m.t_left === 'number' ? m.t_left : 0; K.at = performance.now();
+      if (first || m.phase !== K.lastPhase) { K.total = Math.max(0.5, K.tLeft); K.lastPhase = m.phase; } else K.total = Math.max(K.total, K.tLeft);
+      BL.setText($('clPhase'), BL.commission.phaseLabel(m));
+      BL.setText($('clTitle'), m.title || '');
+      BL.setText($('clCap'), m.caption || '');
+      Array.prototype.forEach.call(dots.children, function (d, i) { d.className = i + 1 < m.phase ? 'done' : i + 1 === m.phase ? 'cur' : ''; });
+      setLocked(true);
+      $('commCert').classList.remove('has');
+    } else {
+      K.running = false; K.lastPhase = -1;
+      setLocked(false);
+      if (m.status === 'done') showCert(m);
+      else toast('Commissioning test stopped');
+    }
+    renderCommButtons();
+  }
+  function showCert(doc) {
+    BL.commission.renderCert($('certBox'), doc);
+    $('commCert').classList.toggle('has', doc && doc.status === 'done');
+  }
+  function loadCommission() {
+    fetch('/commissioning.json', { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (d) {
+      if (d && d.status === 'done' && !K.running) showCert(d);
+    }).catch(function () { /* optional */ });
+  }
+  setInterval(function () {
+    if (K.running) {
+      const now = performance.now();
+      if (now - K.lastMsg > 6000) { K.running = false; setLocked(false); renderCommButtons(); return; }   // server went quiet
+      const left = Math.max(0, K.tLeft - (now - K.at) / 1000);
+      $('clBar').style.width = (100 * Math.min(1, 1 - left / K.total)).toFixed(1) + '%';
+      BL.setText($('clLeft'), left >= 0.05 ? left.toFixed(0) + ' s' : '');
+    }
+    renderCommButtons();
+  }, 200);
+  $('bCertToggle').addEventListener('click', function () {
+    const hide = !$('certBox').hidden;
+    $('certBox').hidden = hide;
+    $('bCertToggle').textContent = hide ? 'Show certificate' : 'Hide certificate';
+  });
+  $('bRun').addEventListener('click', function () {
+    if (send({ t: 'commission', action: 'start' })) { K.starting = performance.now(); toast('Commissioning test starting...'); } else toast('Not connected');
+    renderCommButtons();
+  });
+  $('bStop').addEventListener('click', function () {
+    if (send({ t: 'commission', action: 'stop' })) toast('Stopping test...'); else toast('Not connected');
+  });
 
   /* ============================================================== controls */
   function renderMode() {

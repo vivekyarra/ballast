@@ -22,8 +22,9 @@
         <div class="phead">
           <h2>Facility power at PCC</h2>
           <div class="big num" id="pBig">--<small>MW</small></div>
+          <div class="ramp num" id="rampBig">ramp <b>--</b> MW/s</div>
           <div class="grow"></div>
-          <div class="legend"><span><i style="background:var(--cyan)"></i>Grid draw (MW)</span><span><i style="background:var(--violet)"></i>ESS (+ = discharging)</span><span><i style="background:rgba(255,176,46,.5)"></i>Ride-through active</span></div>
+          <div class="legend"><span><i style="background:var(--cyan)"></i>Grid draw (MW)</span><span><i style="background:var(--violet)"></i>ESS (+ discharging)</span><span><i style="background:rgba(255,176,46,.5)"></i>Ride-through active</span></div>
         </div>
         <div class="chart"><canvas id="cPower"></canvas></div>
       </section>
@@ -35,6 +36,15 @@
         <section class="panel mini" id="pFreq">
           <div class="phead"><h2>Frequency</h2><div class="grow"></div><div class="big num" id="fBig">--<small>Hz</small></div></div>
           <div class="chart"><canvas id="cFreq"></canvas></div>
+        </section>
+        <section class="panel score" id="pScore">
+          <div class="phead"><h2>Ballast OFF vs ON</h2><div class="grow"></div><span class="scorenote" id="scoreNote">no test run yet</span></div>
+          <div class="stable" id="stable">
+            <div class="sh"><span></span><span class="off">OFF</span><span class="on">ON</span><span></span></div>
+            <div class="sr" data-k="osc_mw"><span class="sl">Oscillation<small>MW</small></span><b class="off num">--</b><b class="on num">--</b><i class="gain num"></i></div>
+            <div class="sr" data-k="racks_dropped"><span class="sl">Racks dropped on sag</span><b class="off num">--</b><b class="on num">--</b><i class="gain num"></i></div>
+            <div class="sr" data-k="ramp_mw_s"><span class="sl">Ramp (P99)<small>MW/s</small></span><b class="off num">--</b><b class="on num">--</b><i class="gain num"></i></div>
+          </div>
         </section>
       </div>
       <section class="panel" id="pRacks">
@@ -56,8 +66,17 @@
         <div class="chart"><canvas id="cSpec"></canvas></div>
       </section>
       <section class="panel" id="pEvents">
-        <div class="phead"><h2>Event recorder (COMTRADE)</h2></div>
-        <div class="elist" id="elist"><div class="eempty">No events recorded yet.</div></div>
+        <div class="evwrap">
+          <div class="evmain">
+            <div class="phead"><h2>Event recorder (COMTRADE)</h2></div>
+            <div class="elist" id="elist"><div class="eempty">No events recorded yet.</div></div>
+          </div>
+          <div class="join" id="join">
+            <h2>Join as a rack</h2>
+            <canvas id="cQr"></canvas>
+            <div class="joinurl" id="joinUrl"></div>
+          </div>
+        </div>
       </section>
       <section class="panel" id="pCount">
         <div class="phead"><h2>Recorder &amp; controller health</h2></div>
@@ -73,10 +92,21 @@
     </div>
   </div>
 
+  <div class="banner" id="banner" aria-live="polite">
+    <div class="bn-in" id="bnIn">
+      <div class="bn-phase"><span id="bnPhase">PHASE 1/6</span><b id="bnTitle"></b><em id="bnLeft" class="num"></em></div>
+      <div class="bn-cap" id="bnCap"></div>
+    </div>
+    <div class="bn-bar"><i id="bnBar"></i></div>
+  </div>
+
   <div class="footer"><b>Grid is simulated.</b> Rack timing is real compute on phones; rack power is modeled.</div>
+  <div id="certOv" class="certov"><div class="certbox" id="certBox"></div><div class="certhint" id="certHint">tap / click to dismiss</div><div class="certbar"><i id="certBar"></i></div></div>
   <div id="offline"><div>DISCONNECTED &#8211; RECONNECTING</div></div>
 </div>
 <script src="js/common.js"></script>
+<script src="js/qr.js"></script>
+<script src="js/commission.js"></script>
 <script src="js/wall.js"></script>
 </body>
 </html>

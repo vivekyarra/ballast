@@ -24,6 +24,9 @@ Ballast runs four jobs against a simulated point of common coupling (PCC):
 2. **Detect.** A spectral tracker (0.1-20 Hz, 20 s window) finds the forced oscillation created by the training-step rhythm.
 3. **Damp.** A 1 kHz controller commands the racks: a power floor (filler work between steps), staggered step starts, and modeled energy storage.
 4. **Ride through.** On a sag it holds racks on the grid within an envelope, and if the sag persists it transfers them to backup one at a time.
+5. **Commission.** NERC's alert asks for a commissioning process for computational loads. Ballast runs one on itself: a six-phase test (baseline, fault, Ballast on, fault, gateway stress, verdict) against stated limits, ending in a PASS/FAIL certificate with COMTRADE evidence. Start it from the console or from QNX with `echo start > /dev/ballast/commission`. The same run is the demo autopilot.
+
+Commissioning certificate, measured on QNX 8.0 (example limits): **PASS** on two consecutive runs. C1 oscillation 0.8 MW, ≤ 5 (off: 27.7, −97%) · C2 0 of 5 racks lost on a 0.7 pu / 300 ms sag (off: 5 of 5) · C3 ramp rate P99 78 MW/s (peak 139), ≤ 150 (off: P99 823, peak 852) · C4 0 of 626,835 samples lost, COMTRADE records written · C5 99.31% of 1 kHz wake-ups within 1 ms under gateway stress, ≥ 99% · C6 gateway priority escalation refused.
 
 Measured by Ballast's own software on QNX 8.0 (x86_64, QEMU with KVM):
 
@@ -81,6 +84,8 @@ QNX OS 8.0 does not provide the adaptive partitioning scheduler (APS), and QNX's
 - Oscillation reduced from 27.2 MW to 0.6 MW, and 0 of 5 racks dropped on a sag that drops 5 of 5 without Ballast, with 0 of 799,662 samples lost, all measured on QNX 8.0.
 - A recorder that accounted for hundreds of thousands of samples with none lost, writing standard COMTRADE files that open in the operator console.
 - Real compute, not a slideshow: five phones doing WebGPU work in lockstep generate the load rhythm.
+- Automated grid-interface commissioning on QNX: six criteria, a certificate, and evidence files, startable with one tap or one `echo` into a resource manager.
+- Ramp rate cut from a 99th percentile of about 823 MW/s to 78 MW/s, a load roughly 10x gentler on the grid.
 - A complete operator product, not just a controller: wall, console, event files, protocol documentation, tests and CI.
 
 ## What we learned
@@ -106,7 +111,10 @@ make qnx                          # build/qnx-x86_64/ballast-{plant,rec,ctl,ops,
 bash host/build_image.sh run      # image + boot in QEMU
 make && make test                 # host build and tests (Linux)
 python3 tests/e2e/scenario.py     # four-phase scenario
+python3 tests/e2e/commission.py   # automated commissioning, prints the certificate
 ```
+
+Fastest path: double-click `host\demo.cmd` (Windows + WSL2). It builds, boots and prints the device URLs.
 
 Open `http://<host>:8080/wall.html` (TV), `/console.html` (iPad) and `/rack.html` (each phone).
 

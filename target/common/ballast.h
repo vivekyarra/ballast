@@ -98,6 +98,7 @@ typedef struct {
     /* control-loop wake-up lateness histogram: <50,<100,<250,<500,<1000,<5000,>=5000 us */
     _Atomic uint64_t ctl_late_hist[7];
     float    clock_period_us;               /* OS timer tick in effect (QNX ClockPeriod) */
+    _Atomic uint32_t commission_req;        /* incremented by ballast-dev: start a commissioning run */
     char     sched_desc[4][48];             /* plant, rec, ctl, ops */
     /* command mailbox (ops -> ctl/plant) */
     bl_cmd_t cmd_ctl, cmd_plant;

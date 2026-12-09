@@ -18,11 +18,26 @@ Software that flexes data-center load over *minutes* already exists. Ballast wor
 
 **Control-loop timing (own software, nested virtualization Windows → WSL2 → KVM → QNX):** 92–95% of 1 kHz ticks complete within their period; 99.9% of wake-ups within 1 ms and none beyond 5 ms; 4.0 µs mean execution per tick. Ticks lost to the host pausing the VM are counted as missed, not hidden. Real hardware has not been tested.
 
+### Automated grid-interface commissioning (on QNX 8.0)
+NERC's May 2026 alert asks utilities to establish a **commissioning process** for computational loads. Ballast runs one on itself: press **Run commissioning test** on the console, or from the QNX shell `echo start > /dev/ballast/commission`. A scripted six-phase run (baseline, fault, Ballast on, fault, gateway stress, verdict) measures the live system against stated limits and issues a certificate (`cat /dev/ballast/commission`), with the COMTRADE records as evidence. The same run is the demo's autopilot, with a caption on the wall for each phase.
+
+| | Criterion (example limits) | Measured on QNX 8.0 | |
+|---|---|---|---|
+| C1 | Forced oscillation, Ballast ON ≤ 5 MW | 0.8 MW (OFF: 27.7 MW, −97%) | PASS |
+| C2 | Ride-through, 0.7 pu sag for 300 ms: 0 racks lost | 0 of 5 (OFF: 5 of 5) | PASS |
+| C3 | Ramp rate (99th percentile of 50 ms spans), Ballast ON ≤ 150 MW/s | P99 78 MW/s, peak 139 (OFF: P99 823, peak 852) | PASS |
+| C4 | Disturbance recording: 0 samples lost, faults recorded | 0 lost of 626,835; 2 COMTRADE records | PASS |
+| C5 | 1 kHz control loop under gateway stress: ≥ 99% of wake-ups within 1 ms | 99.31% | PASS |
+
+Two consecutive runs on QNX 8.0 (QEMU/KVM under WSL2) both passed; the second gave C1 0.9 MW, C3 P99 68 MW/s, C5 99.24%. C5 has the least margin under nested virtualization.
+| C6 | Gateway priority escalation refused | refused (EPERM) | PASS |
+
 ## What it does
 1. **Record.** A disturbance recorder captures 3-phase voltage/current at the point of common coupling at 4,800 samples/s and writes **IEEE C37.111-2013 COMTRADE** records on sags, frequency excursions, oscillation alarms and load loss. It accounts for every sample.
 2. **Detect.** A spectral tracker (0.1–20 Hz, 20 s window) finds the forced oscillation that the training-step rhythm creates.
 3. **Damp.** At 1 kHz, Ballast commands the racks: a **power floor** (filler work so power doesn't collapse between steps), **staggered** step starts, and **energy storage** that absorbs the remaining swing.
 4. **Ride through.** On a voltage sag, Ballast holds the racks on the grid within an envelope, and if the sag lasts longer, it transfers racks to backup **one at a time** instead of all at once.
+5. **Commission.** It tests itself against interconnection limits (oscillation, ride-through, ramp rate, recording, control timing, privilege) and issues a PASS/FAIL certificate with evidence.
 
 ## Architecture (QNX OS 8.0)
 ```
@@ -54,6 +69,8 @@ Software that flexes data-center load over *minutes* already exists. Ballast wor
 
 ## Build and run
 **QNX version:** QNX SDP 8.0 (QNX Everywhere, non-commercial). **Target:** x86_64 QEMU (KVM) via `mkqnximage` (`bash host/build_image.sh run`; SSH `-p 2222`, web `:8080`). **Toolchain:** `qcc` from SDP 8.0 (`gcc_ntox86_64`).
+
+**Fastest path:** double-click `host\demo.cmd` (or `bash host/demo.sh` in WSL2). It builds, boots QNX in QEMU and prints the URL for each device.
 
 ```bash
 # 1. QNX build (on a Linux host / WSL2 with SDP 8.0 installed)
