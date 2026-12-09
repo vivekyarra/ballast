@@ -33,6 +33,12 @@ jobs:
           grep -q "lost=0" /tmp/scenario.txt
           grep -q "racks dropped to backup: 0" /tmp/scenario.txt
 
+      - name: Automated commissioning test (C1-C4 required on CI; C5/C6 need QNX + root)
+        run: |
+          bash host/run_native.sh 8080 5
+          python3 tests/e2e/commission.py 127.0.0.1 8080 --require=C1,C2,C3,C4 | tee /tmp/commission.txt
+          bash host/run_native.sh stop
+
       - name: Upload logs and COMTRADE events
         if: always()
         uses: actions/upload-artifact@v4
@@ -41,3 +47,4 @@ jobs:
           path: |
             /tmp/ballast/
             /tmp/scenario.txt
+            /tmp/commission.txt

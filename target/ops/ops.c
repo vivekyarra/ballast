@@ -111,6 +111,296 @@ static void cmd_plant(uint32_t kind, float a, float b)
     atomic_fetch_add(&S->cmd_plant.seq, 1);
 }
 
+/* ================================================================ ramp rate + scoreboard */
+/* max |dP/dt| over the last second, from the 100 Hz decimated power series (50 ms span) */
+static double ramp_now(void)
+{
+    uint64_t ph = atomic_load_explicit(&S->p_head, memory_order_acquire);
+    if (ph < 110) return 0;
+    double mx = 0;
+    for (uint64_t k = ph - 100; k < ph; k++) {
+        double d = fabs(S->p_ring[k % BL_PWR_RING] - S->p_ring[(k - 5) % BL_PWR_RING]) / 0.05;
+        if (d > mx) mx = d;
+    }
+    return mx;
+}
+
+static int racks_on_ups(void)
+{
+    int n = 0; uint32_t nr = atomic_load(&S->n_racks);
+    for (uint32_t i = 0; i < nr && i < BL_MAX_RACKS; i++)
+        if (atomic_load(&S->racks[i].online)) n += (int)atomic_load(&S->racks[i].on_ups);
+    return n;
+}
+static int racks_online(void)
+{
+    int n = 0; uint32_t nr = atomic_load(&S->n_racks);
+    for (uint32_t i = 0; i < nr && i < BL_MAX_RACKS; i++) n += (int)atomic_load(&S->racks[i].online);
+    return n;
+}
+
+typedef struct { double osc, ramp; int dropped, have_osc, have_ramp, have_drop; } score_t;
+static score_t g_score[2];           /* [BL_MODE_BYPASS], [BL_MODE_ACTIVE] */
+static double g_mode_since = 0;      /* ms */
+static uint32_t g_mode_seen = 99;
+static double g_sag_at = -1e9;       /* ms of last injected sag */
+static uint32_t g_sag_mode = 0;
+static int g_sag_drop = 0;
+static double g_ramp_sec[12]; static int g_ramp_i = 0; static double g_ramp_last_sec = 0;
+static double g_ramp_cur = 0;
+
+static void score_tick(void)
+{
+    double t = now_ms();
+    uint32_t mode = atomic_load(&S->mode);
+    if (mode != g_mode_seen) { g_mode_seen = mode; g_mode_since = t; memset(g_ramp_sec, 0, sizeof g_ramp_sec); }
+    g_ramp_cur = ramp_now();
+    /* per-second maximum ramp, 12 s history */
+    if (t - g_ramp_last_sec >= 1000) { g_ramp_last_sec = t; g_ramp_i = (g_ramp_i + 1) % 12; g_ramp_sec[g_ramp_i] = 0; }
+    if (g_ramp_cur > g_ramp_sec[g_ramp_i]) g_ramp_sec[g_ramp_i] = g_ramp_cur;
+    score_t *sc = &g_score[mode == BL_MODE_ACTIVE];
+    int steady = (t - g_mode_since > 22000) && (t - g_sag_at > 15000);
+    if (steady) {
+        sc->osc = S->osc_amp_mw; sc->have_osc = 1;
+        double mx = 0; for (int i = 0; i < 12; i++) if (g_ramp_sec[i] > mx) mx = g_ramp_sec[i];
+        sc->ramp = mx; sc->have_ramp = 1;
+    }
+    if (t - g_sag_at < 9000) {               /* sag window: count racks lost to backup */
+        int d = racks_on_ups();
+        if (d > g_sag_drop) g_sag_drop = d;
+        score_t *ss = &g_score[g_sag_mode == BL_MODE_ACTIVE];
+        ss->dropped = g_sag_drop; ss->have_drop = 1;
+    }
+}
+
+static void note_sag(void) { g_sag_at = now_ms(); g_sag_mode = atomic_load(&S->mode); g_sag_drop = 0; }
+
+static void jw_score(bl_jw_t *w, const char *key, const score_t *s)
+{
+    bl_jw_obj_key_begin(w, key);
+    if (s->have_osc) bl_jw_key_num(w, "osc_mw", s->osc); else bl_jw_key_raw(w, "osc_mw", "null");
+    if (s->have_drop) bl_jw_key_num(w, "racks_dropped", s->dropped); else bl_jw_key_raw(w, "racks_dropped", "null");
+    if (s->have_ramp) bl_jw_key_num(w, "ramp_mw_s", s->ramp); else bl_jw_key_raw(w, "ramp_mw_s", "null");
+    bl_jw_obj_end(w);
+}
+
+/* ================================================================ commissioning test
+ * A scripted run on the live system that measures Ballast against stated limits and
+ * issues a PASS/FAIL certificate. It is also the video "autopilot" (captions per phase). */
+#define LIM_OSC_MW      5.0     /* forced oscillation with Ballast ON */
+#define LIM_RAMP_MW_S   150.0   /* peak ramp with Ballast ON, steady operation */
+#define LIM_WAKE_1MS    99.0    /* % of control wake-ups within 1 ms under gateway stress */
+
+typedef struct { const char *title, *caption; double dur_s; } phase_t;
+static const phase_t PH[] = {
+    { "Baseline, Ballast OFF",
+      "Racks train one model in lockstep. The facility's draw swings 0.8 times a second, right on a grid oscillation mode.", 25 },
+    { "Grid fault, Ballast OFF",
+      "A 0.7 pu voltage sag hits. Every rack's power supply jumps to backup at the same instant: the load-loss event NERC warns about.", 12 },
+    { "Ballast ON",
+      "Ballast takes control: a power floor, staggered steps and energy storage flatten the swing.", 30 },
+    { "Grid fault, Ballast ON",
+      "Same fault. Ballast holds the racks on the grid through the sag. Zero load lost, and the recorder writes the COMTRADE file.", 12 },
+    { "Stress the gateway",
+      "Now we flood Ballast's own web gateway. Its CPU budget is capped and it cannot raise its priority. The recorder and the 1 kHz controller are unaffected.", 15 },
+    { "Verdict", "Commissioning complete.", 5 },
+};
+#define NPH ((int)(sizeof PH / sizeof PH[0]))
+
+static struct {
+    int running, phase;           /* phase index 0..NPH-1 */
+    double phase_t0;              /* ms */
+    int sag_done;
+    double osc_off, osc_on, ramp_off, ramp_on;
+    int drop_off, drop_on, racks;
+    uint64_t lost0, events0, idx0, hist0[7], hist1[7];
+    int rt_held;
+    int esc;                      /* escalation result during stress */
+    char done_json[4096];
+} C;
+
+static void sag(void) { note_sag(); cmd_plant(BL_CMD_INJECT_SAG, 0.7f, 300.0f); }
+
+static double max_ramp_window(void)
+{
+    double mx = 0; for (int i = 0; i < 12; i++) if (g_ramp_sec[i] > mx) mx = g_ramp_sec[i];
+    return mx;
+}
+
+static void commission_broadcast_progress(void)
+{
+    double t_left = PH[C.phase].dur_s - (now_ms() - C.phase_t0) / 1000.0;
+    if (t_left < 0) t_left = 0;
+    bl_jw_t w; bl_jw_init(&w); bl_jw_obj_begin(&w);
+    bl_jw_key_str(&w, "t", "commission"); bl_jw_key_str(&w, "status", "running");
+    bl_jw_key_num(&w, "phase", C.phase + 1); bl_jw_key_num(&w, "phases", NPH);
+    bl_jw_key_str(&w, "title", PH[C.phase].title); bl_jw_key_str(&w, "caption", PH[C.phase].caption);
+    bl_jw_key_num(&w, "t_left", t_left);
+    bl_jw_obj_end(&w); bl_ws_broadcast(SRV, "/ws/ui", w.buf, w.len); bl_jw_free(&w);
+}
+
+static void commission_enter(int p)
+{
+    C.phase = p; C.phase_t0 = now_ms(); C.sag_done = 0;
+    switch (p) {
+    case 0: cmd_ctl(BL_CMD_SET_MODE, 0.0f, 0); g_stress = 0; break;
+    case 2: cmd_ctl(BL_CMD_SET_MODE, 1.0f, 0); break;
+    case 4: for (int i = 0; i < 7; i++) C.hist0[i] = atomic_load(&S->ctl_late_hist[i]);
+            g_stress = 1; break;
+    default: break;
+    }
+    commission_broadcast_progress();
+}
+
+static void add_result(bl_jw_t *w, const char *id, const char *name, const char *limit, const char *measured, int pass)
+{
+    bl_jw_obj_in_arr_begin(w);
+    bl_jw_key_str(w, "id", id); bl_jw_key_str(w, "name", name);
+    bl_jw_key_str(w, "limit", limit); bl_jw_key_str(w, "measured", measured);
+    bl_jw_key_bool(w, "pass", pass);
+    bl_jw_obj_end(w);
+}
+
+/* ids of events recorded during the run, from index.json */
+static int recent_event_ids(char ids[][16], int max, uint64_t since_count)
+{
+    char p[260]; snprintf(p, sizeof p, "%s/index.json", g_events);
+    FILE *f = fopen(p, "rb"); if (!f) return 0;
+    static char buf[1 << 20];
+    size_t n = fread(buf, 1, sizeof buf - 1, f); fclose(f); buf[n] = 0;
+    static char all[1024][16]; int cnt = 0;
+    for (char *q = buf; (q = strstr(q, "\"id\":\"")) && cnt < 1024; q += 6) {
+        char *e = strchr(q + 6, '"'); if (!e || e - (q + 6) >= 15) continue;
+        memcpy(all[cnt], q + 6, (size_t)(e - (q + 6))); all[cnt][e - (q + 6)] = 0; cnt++;
+    }
+    int k = 0;
+    for (int i = (int)since_count; i < cnt && k < max; i++) memcpy(ids[k++], all[i], 16);
+    return k;
+}
+
+static void commission_finish(void)
+{
+    g_stress = 0;
+    uint64_t lost = atomic_load(&S->rec_lost) - C.lost0;
+    uint64_t samples = atomic_load(&S->rec_samples);
+    uint64_t ev = atomic_load(&S->rec_events) - C.events0;
+    uint64_t tot = 0, fast = 0;
+    for (int i = 0; i < 7; i++) {
+        uint64_t d = C.hist1[i] - C.hist0[i]; tot += d;
+        if (i <= 4) fast += d;                 /* buckets < 1000 us */
+    }
+    double wake_pct = tot ? 100.0 * (double)fast / (double)tot : 0.0;
+    char m[160], l[64];
+    bl_jw_t w; bl_jw_init(&w); bl_jw_obj_begin(&w);
+    bl_jw_key_str(&w, "t", "commission"); bl_jw_key_str(&w, "status", "done");
+    bl_jw_arr_begin(&w, "results");
+    int all = 1, pass;
+
+    double red = C.osc_off > 0 ? 100.0 * (1.0 - C.osc_on / C.osc_off) : 0.0;
+    pass = C.osc_on <= LIM_OSC_MW;  all &= pass;
+    snprintf(l, sizeof l, "<= %.1f MW", LIM_OSC_MW);
+    snprintf(m, sizeof m, "%.1f MW (OFF: %.1f MW, -%.0f%%)", C.osc_on, C.osc_off, red);
+    add_result(&w, "C1", "Forced oscillation, Ballast ON", l, m, pass);
+
+    pass = C.drop_on == 0; all &= pass;
+    snprintf(m, sizeof m, "%d of %d racks lost (OFF: %d of %d)", C.drop_on, C.racks, C.drop_off, C.racks);
+    add_result(&w, "C2", "Ride-through, 0.7 pu sag for 300 ms", "0 racks lost", m, pass);
+
+    pass = C.ramp_on <= LIM_RAMP_MW_S; all &= pass;
+    snprintf(l, sizeof l, "<= %.0f MW/s", LIM_RAMP_MW_S);
+    snprintf(m, sizeof m, "%.0f MW/s (OFF: %.0f MW/s)", C.ramp_on, C.ramp_off);
+    add_result(&w, "C3", "Peak ramp rate, Ballast ON", l, m, pass);
+
+    pass = lost == 0 && ev >= 2; all &= pass;
+    snprintf(m, sizeof m, "%llu lost of %llu samples; %llu COMTRADE records",
+             (unsigned long long)lost, (unsigned long long)samples, (unsigned long long)ev);
+    add_result(&w, "C4", "Disturbance recording", "0 samples lost, faults recorded", m, pass);
+
+    pass = wake_pct >= LIM_WAKE_1MS; all &= pass;
+    snprintf(l, sizeof l, ">= %.0f%% within 1 ms", LIM_WAKE_1MS);
+    snprintf(m, sizeof m, "%.2f%% of %llu wake-ups within 1 ms", wake_pct, (unsigned long long)tot);
+    add_result(&w, "C5", "1 kHz control loop under gateway stress", l, m, pass);
+
+    pass = C.esc != 0 && C.esc != -1; all &= pass;
+    snprintf(m, sizeof m, "%s", C.esc == 0 ? "ALLOWED" : C.esc == -1 ? "not attempted" : "refused (EPERM)");
+    add_result(&w, "C6", "Gateway priority escalation", "refused", m, pass);
+    bl_jw_arr_end(&w);
+
+    bl_jw_key_str(&w, "verdict", all ? "PASS" : "FAIL");
+    struct timespec rt; clock_gettime(CLOCK_REALTIME, &rt);
+    bl_jw_key_num(&w, "ts", (double)rt.tv_sec * 1000.0 + rt.tv_nsec / 1e6);
+    bl_jw_key_str(&w, "note", "Example limits for demonstration; set per interconnection agreement. Grid is simulated.");
+    bl_jw_arr_begin(&w, "evidence");
+    char ids[8][16]; int k = recent_event_ids(ids, 8, C.idx0);
+    for (int i = 0; i < k; i++) { char e[160]; snprintf(e, sizeof e, "/events/%s.cfg", ids[i]); bl_jw_str(&w, e); }
+    bl_jw_arr_end(&w);
+    bl_jw_obj_end(&w);
+
+    if (w.len < sizeof C.done_json) {
+        memcpy(C.done_json, w.buf, w.len); C.done_json[w.len] = 0;
+        char p[260]; snprintf(p, sizeof p, "%s/commissioning.json", g_events);
+        FILE *f = fopen(p, "wb"); if (f) { fwrite(w.buf, 1, w.len, f); fclose(f); }
+    }
+    bl_ws_broadcast(SRV, "/ws/ui", w.buf, w.len);
+    fprintf(stderr, "ballast-ops: commissioning %s\n", all ? "PASS" : "FAIL");
+    bl_jw_free(&w);
+    C.running = 0;
+}
+
+static void commission_start(void)
+{
+    memset(C.done_json, 0, sizeof C.done_json);
+    C.running = 1;
+    C.lost0 = atomic_load(&S->rec_lost);
+    C.events0 = atomic_load(&S->rec_events);
+    { static char tmp[1024][16]; C.idx0 = (uint64_t)recent_event_ids(tmp, 1024, 0); }
+    C.esc = -1; C.rt_held = 0;
+    C.osc_off = C.osc_on = C.ramp_off = C.ramp_on = 0; C.drop_off = C.drop_on = 0;
+    C.racks = racks_online();
+    commission_enter(0);
+}
+
+static void commission_stop(void)
+{
+    if (!C.running) return;
+    C.running = 0; g_stress = 0;
+    const char *m = "{\"t\":\"commission\",\"status\":\"stopped\"}";
+    bl_ws_broadcast(SRV, "/ws/ui", m, strlen(m));
+}
+
+static void commission_tick(void)
+{
+    static uint32_t req_seen = 0xffffffffu;
+    uint32_t req = atomic_load(&S->commission_req);
+    if (req_seen == 0xffffffffu) req_seen = req;
+    if (req != req_seen) { req_seen = req; if (!C.running) commission_start(); }
+    if (!C.running) return;
+    double el = (now_ms() - C.phase_t0) / 1000.0;
+    switch (C.phase) {
+    case 0: if (el >= PH[0].dur_s - 0.5) { C.osc_off = S->osc_amp_mw; C.ramp_off = max_ramp_window(); } break;
+    case 1: case 3:
+        if (!C.sag_done && el >= 2.0) { sag(); C.sag_done = 1; }
+        if (C.sag_done) {
+            int d = racks_on_ups();
+            if (C.phase == 1 && d > C.drop_off) C.drop_off = d;
+            if (C.phase == 3 && d > C.drop_on) C.drop_on = d;
+            if (C.phase == 3 && atomic_load(&S->rt_state) == BL_RT_HOLD) C.rt_held = 1;
+        }
+        break;
+    case 2: if (el >= PH[2].dur_s - 0.5) { C.osc_on = S->osc_amp_mw; C.ramp_on = max_ramp_window(); } break;
+    case 4: if (g_escalation != -1) C.esc = g_escalation;
+            if (el >= PH[4].dur_s - 0.2) for (int i = 0; i < 7; i++) C.hist1[i] = atomic_load(&S->ctl_late_hist[i]);
+            break;
+    default: break;
+    }
+    if (el >= PH[C.phase].dur_s) {
+        if (C.phase == 4) g_stress = 0;
+        if (C.phase + 1 < NPH) commission_enter(C.phase + 1);
+        else commission_finish();
+    }
+}
+
+
 static void *stress_thread(void *arg)
 {
     (void)arg;
@@ -183,6 +473,13 @@ static void on_ws_text(bl_conn_t *c, const char *msg, size_t len, void *u)
         return;
     }
     /* UI commands */
+    if (!strcmp(t, "commission")) {
+        char a[16] = ""; bl_json_get_str(msg, "action", a, sizeof a);
+        if (!strcmp(a, "start") && !C.running) commission_start();
+        else if (!strcmp(a, "stop")) commission_stop();
+        return;
+    }
+    if (C.running && (!strcmp(t, "set_mode") || !strcmp(t, "inject") || !strcmp(t, "stress"))) return;
     if (!strcmp(t, "set_mode")) {
         char m[16] = ""; bl_json_get_str(msg, "mode", m, sizeof m);
         cmd_ctl(BL_CMD_SET_MODE, !strcmp(m, "ACTIVE") ? 1.0f : 0.0f, 0);
@@ -190,7 +487,7 @@ static void on_ws_text(bl_conn_t *c, const char *msg, size_t len, void *u)
         char k[16] = ""; double a = 0, d = 200;
         bl_json_get_str(msg, "kind", k, sizeof k);
         bl_json_get_num(msg, "dur_ms", &d);
-        if (!strcmp(k, "sag")) { a = 0.7; bl_json_get_num(msg, "depth_pu", &a); cmd_plant(BL_CMD_INJECT_SAG, (float)a, (float)d); }
+        if (!strcmp(k, "sag")) { a = 0.7; bl_json_get_num(msg, "depth_pu", &a); note_sag(); cmd_plant(BL_CMD_INJECT_SAG, (float)a, (float)d); }
         else if (!strcmp(k, "freq")) { a = -0.2; bl_json_get_num(msg, "df_hz", &a); cmd_plant(BL_CMD_INJECT_FREQ, (float)a, (float)d); }
     } else if (!strcmp(t, "stress")) {
         int on = 0; bl_json_get_bool(msg, "on", &on); g_stress = on;
@@ -231,6 +528,12 @@ static int on_http(bl_conn_t *c, const char *method, const char *path, void *u)
         if (strstr(f, "..") || strchr(f, '/')) { bl_http_reply(c, 403, "text/plain", "forbidden", 9); return 1; }
         char p[260]; snprintf(p, sizeof p, "%s/%s", g_events, f);
         if (!reply_file(c, p, "text/plain")) bl_http_reply(c, 404, "text/plain", "not found", 9);
+        return 1;
+    }
+    if (!strcmp(path, "/commissioning.json")) {
+        if (C.done_json[0]) bl_http_reply(c, 200, "application/json", C.done_json, strlen(C.done_json));
+        else { char p[260]; snprintf(p, sizeof p, "%s/commissioning.json", g_events);
+               if (!reply_file(c, p, "application/json")) bl_http_reply(c, 200, "application/json", "{}", 2); }
         return 1;
     }
     if (!strcmp(path, "/api/status")) {
@@ -307,6 +610,11 @@ static void send_telemetry(void)
     bl_jw_key_str(&w, "ctl", S->sched_desc[2]);   bl_jw_key_str(&w, "ops", S->sched_desc[3]);
     bl_jw_obj_end(&w);
     bl_jw_key_bool(&w, "stress", g_stress);
+    bl_jw_key_num(&w, "ramp_mw_s", g_ramp_cur);
+    bl_jw_obj_key_begin(&w, "score");
+    jw_score(&w, "bypass", &g_score[0]); jw_score(&w, "active", &g_score[1]);
+    bl_jw_obj_end(&w);
+    bl_jw_key_bool(&w, "commissioning", C.running);
     bl_jw_key_str(&w, "escalation", g_escalation == -1 ? "untested" : g_escalation == 0 ? "ALLOWED" : "refused");
     bl_jw_obj_end(&w);
     if (w.len < sizeof g_last_tel) { memcpy(g_last_tel, w.buf, w.len); g_last_tel_len = w.len; }
@@ -440,7 +748,14 @@ int main(int argc, char **argv)
         bl_srv_poll(SRV, 5);
         fleet_tick();
         double t = now_ms();
-        if (t >= next_tel) { next_tel = t + 50; send_telemetry(); }
+        if (t >= next_tel) {
+            next_tel = t + 50;
+            score_tick();
+            commission_tick();
+            send_telemetry();
+            static double next_prog = 0;
+            if (C.running && t >= next_prog) { next_prog = t + 500; commission_broadcast_progress(); }
+        }
         if (t >= next_slow) { next_slow = t + 1000; send_spectrum_and_wave(); check_events(); }
     }
     bl_srv_destroy(SRV);
