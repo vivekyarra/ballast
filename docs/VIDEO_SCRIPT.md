@@ -24,7 +24,7 @@ Pace: about 150 words per minute. Record the voice-over after the footage and tr
 ### 4. QNX under the hood (phase 5 + shell): 1:30-2:15 (VO ~105 words)
 **On screen:** "PHASE 5/6 · Stress the gateway": wall shows STRESS ON · priority escalation REFUSED; recorder lost = 0. Cut to terminal (large font), `ssh -p 2222 root@localhost`: `cat /dev/ballast/status` (sched lines: FIFO 100/90/80 on CPUs 1/2/0, gateway SPORADIC on CPU 3), then `slay ballast-ops`, wall reconnects within seconds, samples still rising. Captions: "QNX 8.0 x86_64, QEMU/KVM", "No APS on QNX 8.0: FIFO + runmasks + SPORADIC + procmgr_ability", "Nested virtualization; real hardware not tested."
 **Voice-over:**
-> Phase five floods Ballast's own web gateway. On QNX, the gateway runs on a sporadic CPU budget on its own core, and it has locked itself out of high priorities. When it tries to escalate, QNX refuses. The recorder and the one-kilohertz controller don't notice. Underneath, this is QNX 8.0 on this laptop. Ballast is files: cat dev ballast status shows each process's priority and core. QNX 8.0 has no adaptive partitioning, so we use what it does have. Kill the gateway: it respawns, and recording never stops.
+> Phase five floods Ballast's own web gateway. On QNX, the gateway runs on a sporadic CPU budget on its own core, and it has locked itself out of high priorities. When it tries to escalate, QNX refuses. The recorder and the one-kilohertz controller don't notice. Underneath, this is QNX 8.0 on this laptop. Ballast is files: cat dev ballast status shows each process's priority and core. QNX 8.0 has no adaptive partitioning, so we use what it does have. Commands travel by QNX message passing, at the sender's priority. Kill the gateway: the controller gets a disconnect pulse that instant, SLM restarts the gateway, and recording never stops.
 
 ### 5. Verdict and close (phase 6): 2:15-2:50 (VO ~75 words)
 **On screen:** TV: full-screen certificate, "Grid-interface commissioning: PASS", six green rows (oscillation, ride-through, ramp, recording, control loop, escalation), evidence COMTRADE IDs. Optional 3 s insert: `cat /dev/ballast/commission` on QNX. End card: repo URL, "Prototype: simulated grid, example limits, not a certified device". Captions: "FERC directed mandatory standards", "Emerald AI: $150M at $1.05B, minutes layer".
@@ -53,7 +53,7 @@ The commissioning run takes ~100 s in real time (25 + 12 + 30 + 12 + 15 + 5). Sp
 - [ ] Phones: full brightness, auto-lock off, rotation locked, Do Not Disturb on. Over plain http they compute with WebGL2 (WebGPU needs https); that is expected.
 - [ ] Laptop terminal: `ssh -p 2222 root@localhost`, font at least 18 pt.
 - [ ] Optional: GPU laptop running `python3 tools/gpu_bridge.py --host <laptop-ip>` adds a real-watts rack (its tile shows "W measured").
-- [ ] Rehearse one full commissioning run before the real take. If C5 (wake-ups within 1 ms) misses under nested virtualization, run it again and keep the laptop otherwise idle.
+- [ ] Close Chrome, ChatGPT and other heavy apps first: the QNX VM shares the laptop's CPU, and a saturated host starves it (on-time ticks fall from ~95% to ~30%; isolation still holds). Rehearse one full commissioning run before the real take.
 
 **Recording**
 - [ ] One locked-off camera shot of TV + phones + iPad for the whole run; OBS screen capture of the wall in parallel (1920x1080, 30 fps) for clean inserts.

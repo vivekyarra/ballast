@@ -24,7 +24,7 @@ cd "$VM"
 
 # ---- files placed on the system partition (mounted at /system) ----
 {
-  for b in ballast-plant ballast-rec ballast-ctl ballast-ops ballast-dev; do
+  for b in ballast-plant ballast-rec ballast-ctl ballast-ops ballast-dev ballast-pmu; do
     echo "[perms=755] opt/ballast/bin/$b=$REPO/build/qnx-x86_64/$b"
   done
   echo "[perms=755] opt/ballast/ballast-start.sh=$REPO/target/qnx/ballast-start.sh"
@@ -44,11 +44,79 @@ if [ "${BALLAST_KVM:-1}" = 1 ] && [ -w /dev/kvm ]; then
   printf '#undef __EXTRA_STARTUP_OPTIONS__\n#define __EXTRA_STARTUP_OPTIONS__ -f %s,%s\n' "$HZ" "$HZ" > local/snippets/definitions.custom
 fi
 
-# ---- started at the end of boot ----
-cat > local/snippets/post_start.custom <<'EOF'
+# ---- startup: under SLM (System Launch and Monitor), the default ----
+# Each Ballast process is an SLM component with explicit dependencies and
+# <SLM:repair>restart</SLM:repair>: kill the gateway and SLM brings it back while the
+# recorder and controller keep running. BALLAST_SLM=0 falls back to the shell script.
+SLM="${BALLAST_SLM:-1}"
+TICK="${BALLAST_TICK:-sleep}"
+B=/system/opt/ballast/bin
+if [ "$SLM" = 1 ]; then
+  cat > local/snippets/slm.custom <<EOF
+  <SLM:component name="ballast-plant">
+    <SLM:depend>root-fs</SLM:depend>
+    <SLM:command>$B/ballast-plant</SLM:command>
+    <SLM:stdout iomode="a">/tmp/ballast-plant.log</SLM:stdout>
+    <SLM:stderr iomode="a">/tmp/ballast-plant.log</SLM:stderr>
+    <SLM:waitfor wait="pathname">/dev/shmem/ballast</SLM:waitfor>
+    <SLM:repair>restart</SLM:repair>
+  </SLM:component>
+  <SLM:component name="ballast-rec">
+    <SLM:depend>ballast-plant</SLM:depend>
+    <SLM:command>$B/ballast-rec</SLM:command>
+    <SLM:envvar>BALLAST_EVENTS=/data/ballast/events</SLM:envvar>
+    <SLM:stdout iomode="a">/tmp/ballast-rec.log</SLM:stdout>
+    <SLM:stderr iomode="a">/tmp/ballast-rec.log</SLM:stderr>
+    <SLM:repair>restart</SLM:repair>
+  </SLM:component>
+  <SLM:component name="ballast-ctl">
+    <SLM:depend>ballast-plant</SLM:depend>
+    <SLM:command>$B/ballast-ctl</SLM:command>
+    <SLM:envvar>BALLAST_TICK=$TICK</SLM:envvar>
+    <SLM:stdout iomode="a">/tmp/ballast-ctl.log</SLM:stdout>
+    <SLM:stderr iomode="a">/tmp/ballast-ctl.log</SLM:stderr>
+    <SLM:waitfor wait="pathname">/dev/name/local/ballast-ctl</SLM:waitfor>
+    <SLM:repair>restart</SLM:repair>
+  </SLM:component>
+  <SLM:component name="ballast-dev">
+    <SLM:depend>ballast-ctl</SLM:depend>
+    <SLM:command>$B/ballast-dev</SLM:command>
+    <SLM:envvar>BALLAST_EVENTS=/data/ballast/events</SLM:envvar>
+    <SLM:stdout iomode="a">/tmp/ballast-dev.log</SLM:stdout>
+    <SLM:stderr iomode="a">/tmp/ballast-dev.log</SLM:stderr>
+    <SLM:waitfor wait="pathname">/dev/ballast/status</SLM:waitfor>
+    <SLM:repair>restart</SLM:repair>
+  </SLM:component>
+  <SLM:component name="ballast-ops">
+    <SLM:depend>ballast-ctl</SLM:depend>
+    <SLM:depend>io-sock</SLM:depend>
+    <SLM:command>$B/ballast-ops</SLM:command>
+    <SLM:args>-p 8080 -w /system/opt/ballast/web -s 5</SLM:args>
+    <SLM:envvar>BALLAST_EVENTS=/data/ballast/events</SLM:envvar>
+    <SLM:stdout iomode="a">/tmp/ballast-ops.log</SLM:stdout>
+    <SLM:stderr iomode="a">/tmp/ballast-ops.log</SLM:stderr>
+    <SLM:repair>restart</SLM:repair>
+  </SLM:component>
+  <SLM:component name="ballast-pmu">
+    <SLM:depend>ballast-plant</SLM:depend>
+    <SLM:depend>io-sock</SLM:depend>
+    <SLM:command>$B/ballast-pmu</SLM:command>
+    <SLM:args>-p 4712 -r 30</SLM:args>
+    <SLM:stdout iomode="a">/tmp/ballast-pmu.log</SLM:stdout>
+    <SLM:stderr iomode="a">/tmp/ballast-pmu.log</SLM:stderr>
+    <SLM:repair>restart</SLM:repair>
+  </SLM:component>
+EOF
+  printf 'echo "Ballast is supervised by SLM (logs in /tmp/ballast-*.log; status: cat /dev/ballast/status)"\n' > local/snippets/post_start.custom
+  SLM_OPT=--slm=yes
+else
+  rm -f local/snippets/slm.custom
+  cat > local/snippets/post_start.custom <<'EOF'
 echo "Starting Ballast"
 BALLAST_BIN=/system/opt/ballast/bin BALLAST_WEB=/system/opt/ballast/web BALLAST_EVENTS=/data/ballast/events /system/opt/ballast/ballast-start.sh 8080 5
 EOF
+  SLM_OPT=--slm=no
+fi
 
 # mkqnximage's boot script waits only ~5 s for the disk (/dev/hd0). Under KVM nested in WSL2 the
 # IDE driver needs longer, so use a private copy of the tool with a 60 s wait. mkqnximage prefers a
@@ -63,7 +131,7 @@ fi
 
 echo "== Building QNX image in $VM"
 "$TOOLS/mkqnximage" --type=qemu --arch=x86_64 --cpu=4 --ram=1G --hostname=ballast \
-           --ssh-ident="$HOME/.ssh/id_ed25519.pub" --noprompt --force --build
+           --ssh-ident="$HOME/.ssh/id_ed25519.pub" $SLM_OPT --noprompt --force --build
 
 [ "$1" = run ] || [ "$1" = runbg ] || { echo "Image ready: $VM/output"; exit 0; }
 
@@ -73,7 +141,7 @@ KVM=(-cpu max)
 ARGS=(-smp 4 "${KVM[@]}" -m 1G
       -drive file=output/disk-qemu.vmdk,if=ide,id=drv0
       -kernel output/ifs.bin
-      -netdev user,id=net0,hostfwd=tcp::2222-:22,hostfwd=tcp::8080-:8080
+      -netdev user,id=net0,hostfwd=tcp::2222-:22,hostfwd=tcp::8080-:8080,hostfwd=tcp::4712-:4712
       -device virtio-net-pci,netdev=net0
       -object rng-random,filename=/dev/urandom,id=rng0 -device virtio-rng-pci,rng=rng0
       -pidfile output/qemu.pid -nographic)

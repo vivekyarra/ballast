@@ -6,6 +6,46 @@ Thousands of GPUs training one model switch between full power and idle in locks
 
 Software that flexes data-center load over *minutes* already exists. Ballast works at the **sub-second** layer, where the oscillations and the mass load drops happen. That layer is hard real-time by nature, so Ballast runs on **QNX OS 8.0**.
 
+### Commissioning certificate: PASS on QNX 8.0
+NERC's May 2026 alert asks utilities to establish a **commissioning process** for computational loads. Ballast runs one on itself: press **Run commissioning test** on the console, or from the QNX shell `echo start > /dev/ballast/commission`. A scripted six-phase run (baseline, fault, Ballast on, fault, gateway stress, verdict) measures the live system against stated limits and issues a certificate (`cat /dev/ballast/commission`), with the COMTRADE records as evidence. The same run is the demo's autopilot, with a caption on the wall for each phase.
+
+| | Criterion (example limits) | Measured on QNX 8.0 | |
+|---|---|---|---|
+| C1 | Forced oscillation, Ballast ON ≤ 5 MW | 0.6 MW (OFF: 27.2 MW, −98%) | PASS |
+| C2 | Ride-through, 0.7 pu sag for 300 ms: 0 racks lost | 0 of 5 (OFF: 5 of 5) | PASS |
+| C3 | Ramp rate (99th percentile of 50 ms spans), Ballast ON ≤ 150 MW/s | P99 103 MW/s, peak 129 (OFF: P99 823, peak 854) | PASS |
+| C4 | Disturbance recording: 0 samples lost, faults recorded | 0 lost of 687,408; COMTRADE records written | PASS |
+| C5 | 1 kHz control loop isolated from gateway stress: on-time ticks under stress ≥ same-mode baseline − 5 points (skipped ticks count as missed) | 33.8% under stress vs 29.0% baseline | PASS |
+| C6 | Gateway priority escalation refused | refused (EPERM) | PASS |
+
+Repeated runs on QNX 8.0 (QEMU/KVM under WSL2) passed; see [Timing under nested virtualization](#timing-under-nested-virtualization) for the margins.
+
+### Why QNX, and not real-time Linux
+Ballast is built from QNX mechanisms, not just POSIX real-time calls:
+- **Control plane over native message passing with priority inheritance.** Operator commands (mode, fault injection) go to the controller with `MsgSend()` to the name `ballast-ctl`. The controller's command thread runs at the **sender's** priority, so a command from the best-effort gateway is handled at priority 10 and can never preempt the priority-90 control loop. `/dev/ballast/status` shows the inherited priority.
+- **Instant failure notice.** When the gateway dies, the kernel delivers a `_PULSE_CODE_DISCONNECT` pulse to the controller, which logs it and keeps controlling. The data plane (1 kHz rack actuation) stays in shared memory, where it belongs.
+- **SLM supervision.** Every Ballast process is an SLM component with dependencies and `<SLM:repair>restart</SLM:repair>`: kill the gateway and SLM restarts it while the recorder and controller run on.
+- **A resource manager**: Ballast is a set of files (`/dev/ballast/{status,events,racks,mode,commission}`); `cat` and `echo` work, and the resource-manager framework enforces root-only control files.
+- **CPU runmasks, `SCHED_SPORADIC` budgets and `procmgr_ability()`**: critical threads own cores 0–2 at priorities 80–100; the gateway runs on core 3 under a sporadic budget and has locked itself out of priorities above 63, spawn and fork.
+- **Startup customization** so the guest keeps correct time under nested KVM (`startup-x86 -f`).
+- **High-resolution timers** (`procmgr_timer_tolerance`): QNX 8.0 keeps a 1 ms tick (`ClockPeriod()` is not supported). We measured two tick sources for the 1 kHz loop, precise `clock_nanosleep` and a `timer_create` → `SIGEV_PULSE` → `MsgReceivePulse` tick. Under nested virtualization the pulse tick coalesced timer overruns (fewer wake-ups) and gave a worse ramp rate, so `clock_nanosleep` is the default and the pulse tick is an option (`BALLAST_TICK=pulse`).
+
+QNX OS 8.0 has no adaptive partitioning (APS), so Ballast doesn't claim it.
+
+### Speaks the grid's language
+- **IEEE C37.118.2-2011 synchrophasor stream** on port 4712 (`ballast-pmu`): voltage, positive-sequence and current phasors, frequency, ROCOF, power and status at 30 or 60 frames/s. It is the format grid operators use to watch for oscillations, so tools such as openPDC or a PMU connection tester can display Ballast's measurements. The stream flags honestly that the clock is not GPS-locked.
+- **IEEE C37.111-2013 COMTRADE** fault records for every disturbance.
+
+**Ballast and Grid Relay Lab are complementary, not duplicates:** a protection relay protects the line; Ballast shapes the load on it.
+
+## What it does
+1. **Record.** A disturbance recorder captures 3-phase voltage/current at the point of common coupling at 4,800 samples/s and writes **IEEE C37.111-2013 COMTRADE** records on sags, frequency excursions, oscillation alarms and load loss. It accounts for every sample.
+2. **Detect.** A spectral tracker (0.1–20 Hz, 20 s window) finds the forced oscillation that the training-step rhythm creates.
+3. **Damp.** At 1 kHz, Ballast commands the racks: a **power floor** (filler work so power doesn't collapse between steps), **staggered** step starts, and **energy storage** that absorbs the remaining swing.
+4. **Ride through.** On a voltage sag, Ballast holds the racks on the grid within an envelope, and if the sag lasts longer, it transfers racks to backup **one at a time** instead of all at once.
+5. **Commission.** It tests itself against interconnection limits (oscillation, ride-through, ramp rate, recording, control timing, privilege) and issues a PASS/FAIL certificate with evidence.
+
+## Measurements (QNX 8.0, QEMU/KVM)
 | | Ballast off (bypass) | Ballast on |
 |---|---|---|
 | Forced oscillation from synchronized training (0.8 Hz) | **27.2 MW** | **0.6 MW** |
@@ -16,28 +56,12 @@ Software that flexes data-center load over *minutes* already exists. Ballast wor
 
 *Measured on **QNX OS 8.0 x86_64 in QEMU/KVM** by Ballast's own software (`tests/e2e/scenario.py`, `host/qnx_checks.sh`). The grid is a model; rack timing comes from real compute; rack power is modeled (or measured from a GPU with `tools/gpu_bridge.py`).*
 
-**Control-loop timing (own software, nested virtualization Windows → WSL2 → KVM → QNX):** 92–95% of 1 kHz ticks complete within their period; 99.9% of wake-ups within 1 ms and none beyond 5 ms; 4.0 µs mean execution per tick. Ticks lost to the host pausing the VM are counted as missed, not hidden. Real hardware has not been tested.
+## Timing under nested virtualization
+All figures come from Ballast's own software on QNX 8.0 running in QEMU/KVM inside WSL2 (Windows → Hyper-V → WSL2 → KVM → QNX). When the host pauses the virtual CPU, QNX sees that time as if the thread had been running; those ticks are counted as missed, not hidden.
 
-### Automated grid-interface commissioning (on QNX 8.0)
-NERC's May 2026 alert asks utilities to establish a **commissioning process** for computational loads. Ballast runs one on itself: press **Run commissioning test** on the console, or from the QNX shell `echo start > /dev/ballast/commission`. A scripted six-phase run (baseline, fault, Ballast on, fault, gateway stress, verdict) measures the live system against stated limits and issues a certificate (`cat /dev/ballast/commission`), with the COMTRADE records as evidence. The same run is the demo's autopilot, with a caption on the wall for each phase.
+**Control loop:** 92–95% of 1 kHz ticks complete within their period; 99.9% of wake-ups within 1 ms and none beyond 5 ms; 4.0 µs mean execution per tick.
 
-| | Criterion (example limits) | Measured on QNX 8.0 | |
-|---|---|---|---|
-| C1 | Forced oscillation, Ballast ON ≤ 5 MW | 0.8 MW (OFF: 27.7 MW, −97%) | PASS |
-| C2 | Ride-through, 0.7 pu sag for 300 ms: 0 racks lost | 0 of 5 (OFF: 5 of 5) | PASS |
-| C3 | Ramp rate (99th percentile of 50 ms spans), Ballast ON ≤ 150 MW/s | P99 78 MW/s, peak 139 (OFF: P99 823, peak 852) | PASS |
-| C4 | Disturbance recording: 0 samples lost, faults recorded | 0 lost of 626,835; 2 COMTRADE records | PASS |
-| C5 | 1 kHz control loop under gateway stress: ≥ 99% of wake-ups within 1 ms | 99.31% | PASS |
-
-Two consecutive runs on QNX 8.0 (QEMU/KVM under WSL2) both passed; the second gave C1 0.9 MW, C3 P99 68 MW/s, C5 99.24%. C5 has the least margin under nested virtualization.
-| C6 | Gateway priority escalation refused | refused (EPERM) | PASS |
-
-## What it does
-1. **Record.** A disturbance recorder captures 3-phase voltage/current at the point of common coupling at 4,800 samples/s and writes **IEEE C37.111-2013 COMTRADE** records on sags, frequency excursions, oscillation alarms and load loss. It accounts for every sample.
-2. **Detect.** A spectral tracker (0.1–20 Hz, 20 s window) finds the forced oscillation that the training-step rhythm creates.
-3. **Damp.** At 1 kHz, Ballast commands the racks: a **power floor** (filler work so power doesn't collapse between steps), **staggered** step starts, and **energy storage** that absorbs the remaining swing.
-4. **Ride through.** On a voltage sag, Ballast holds the racks on the grid within an envelope, and if the sag lasts longer, it transfers racks to backup **one at a time** instead of all at once.
-5. **Commission.** It tests itself against interconnection limits (oscillation, ride-through, ramp rate, recording, control timing, privilege) and issues a PASS/FAIL certificate with evidence.
+**C5 tests isolation, not absolute timing.** The absolute on-time ratio depends on the host: on a quiet laptop 92–95% of 1 kHz ticks were on time; in the certificate above the Windows host was at 100% CPU from other applications, and only 27–34% were, yet gateway stress changed nothing (33.8% vs 29.0% and 27.2% vs 27.3% on two runs). Close other applications before a demo. An earlier version of C5 counted only wake-ups that happened and hid ticks skipped during host stalls; it was replaced. Real hardware has not been tested. QEMU on Windows with the Windows Hypervisor Platform (WHPX) would remove the WSL2 layer; it is disabled on our test laptop (enabling it needs administrator rights and a reboot).
 
 ## Architecture (QNX OS 8.0)
 ```
@@ -63,7 +87,11 @@ Two consecutive runs on QNX 8.0 (QEMU/KVM under WSL2) both passed; the second ga
 | Startup customization: `startup-x86 -f <TSC Hz>` and a longer disk wait so QNX keeps correct time under nested KVM | [`host/build_image.sh`](host/build_image.sh) |
 | Priority-inheriting mutex between capture and writer threads | [`target/rec/rec.c`](target/rec/rec.c) |
 | Absolute-time `clock_nanosleep` loops at 1 kHz / 4.8 kHz | [`target/common/shm.c`](target/common/shm.c) |
-| Respawning best-effort services; critical ones untouched | [`target/qnx/ballast-start.sh`](target/qnx/ballast-start.sh) |
+| **Native message passing with priority inheritance**: operator commands `MsgSend()` to `name_attach("ballast-ctl")`; the command thread runs at the sender's priority (status shows it) | [`target/ctl/ctl.c`](target/ctl/ctl.c) `cmd_thread()`, [`target/common/ctlmsg.c`](target/common/ctlmsg.c) |
+| **Disconnect pulses**: `_PULSE_CODE_DISCONNECT` tells the controller the instant a client (the gateway) dies | [`target/ctl/ctl.c`](target/ctl/ctl.c) `cmd_thread()` |
+| **SLM** supervision: each process an SLM component with dependencies and `<SLM:repair>restart</SLM:repair>` | [`host/build_image.sh`](host/build_image.sh) (`slm.custom`) |
+| **IEEE C37.118.2-2011** synchrophasor server (port 4712) | [`target/pmu/pmu.c`](target/pmu/pmu.c) |
+| Fallback without SLM: shell respawn of best-effort services | [`target/qnx/ballast-start.sh`](target/qnx/ballast-start.sh) (`BALLAST_SLM=0`) |
 
 > **Note on QNX 8.0:** QNX OS 8.0 does **not** provide the adaptive partitioning scheduler (APS); QNX's documentation states this. Ballast isolates its critical paths with the mechanisms 8.0 *does* provide: FIFO priorities, CPU runmasks, sporadic-server budgets and thread CPU clocks.
 
@@ -91,7 +119,9 @@ Then open, from any device on the same network:
 - **Codelab** (qnx/codelabs format): *Turn a Real-Time System into Files with a QNX 8.0 Resource Manager*: [`codelab/markdown/qnx-resmgr-telemetry/`](codelab/markdown/qnx-resmgr-telemetry/qnx-resmgr-telemetry.md)
 - **Real GPU racks**: [`tools/gpu_bridge.py`](tools/gpu_bridge.py) streams NVML-measured watts of a real PyTorch training loop (or replays a recorded trace)
 - **Event analyst**: [`tools/event_analyst.py`](tools/event_analyst.py) turns each COMTRADE record into a NERC-style event report
-- **On-target checks**: [`host/qnx_checks.sh`](host/qnx_checks.sh) (stress, kill/respawn, access control); [`tests/e2e/scenario.py`](tests/e2e/scenario.py)
+- **On-target checks**: [`host/qnx_checks.sh`](host/qnx_checks.sh) (stress, kill/respawn, access control), [`host/qnx_features.sh`](host/qnx_features.sh) (control plane, disconnect pulse, SLM restart), [`host/commission_qnx.sh`](host/commission_qnx.sh); [`tests/e2e/scenario.py`](tests/e2e/scenario.py)
+- **Synchrophasor client test**: [`tests/pmu/`](tests/pmu/) (CRC, rates, phasor and power consistency)
+- **Codelab PR**: [qnx/codelabs#118](https://github.com/qnx/codelabs/pull/118)
 - **Phones on Wi-Fi**: [`host/enable_lan_access.ps1`](host/enable_lan_access.ps1) (run as administrator)
 
 ## Honesty

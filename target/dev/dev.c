@@ -9,12 +9,14 @@
  *                         write: "ACTIVE" / "BYPASS"  ->  commands ballast-ctl
  *
  * Any POSIX client works:  cat /dev/ballast/status ;  echo ACTIVE > /dev/ballast/mode
- * Who may open /dev/ballast/mode for writing is restricted by the security policy
- * (secpol), not by this code.
+ * Only root may write /dev/ballast/mode and /dev/ballast/commission (mode 0600; the
+ * resource-manager framework checks the client's credentials). Mode changes are forwarded
+ * to ballast-ctl over the control plane (MsgSend), where the controller applies them.
  *
  * QNX only (uses the resource-manager framework: dispatch_*, resmgr_*, iofunc_*).
  */
 #include "../common/ballast.h"
+#include "../common/ctlmsg.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -55,6 +57,7 @@ static int render(int which, char *buf, int cap)
             "oscillation  %.2f MW at %.3f Hz  alarm %s\n"
             "samples      %llu  lost %llu\n"
             "ctl_ticks    %llu  missed %llu  exec %.1f us  wcet %.1f us\n"
+            "control_plane MsgSend to ballast-ctl: %u client(s), %llu command(s), last handled at prio %d, %u disconnect pulse(s)\n"
             "events       %llu\n"
             "sched        plant[%s] rec[%s] ctl[%s] ops[%s]\n"
             "clock_tick   %.0f us\n"
@@ -67,6 +70,8 @@ static int render(int which, char *buf, int cap)
             (unsigned long long)atomic_load(&S->rec_samples), (unsigned long long)atomic_load(&S->rec_lost),
             (unsigned long long)atomic_load(&S->ctl_ticks), (unsigned long long)atomic_load(&S->ctl_missed),
             S->ctl_exec_us, S->ctl_wcet_us,
+            atomic_load(&S->ctl_clients), (unsigned long long)atomic_load(&S->ctl_cmds),
+            S->ctl_last_cmd_prio, atomic_load(&S->ctl_disconnects),
             (unsigned long long)atomic_load(&S->rec_events),
             S->sched_desc[0], S->sched_desc[1], S->sched_desc[2], S->sched_desc[3],
             S->clock_period_us,
@@ -157,8 +162,8 @@ static int io_write(resmgr_context_t *ctp, io_write_t *msg, iofunc_ocb_t *ocb)
     if (!strncasecmp(in, "ACTIVE", 6)) v = 1.0f;
     else if (!strncasecmp(in, "BYPASS", 6)) v = 0.0f;
     else return EINVAL;
-    S->cmd_ctl.kind = BL_CMD_SET_MODE; S->cmd_ctl.a = v; S->cmd_ctl.b = 0;
-    atomic_fetch_add(&S->cmd_ctl.seq, 1);
+    int r = bl_ctl_command(S, BL_CMD_SET_MODE, v, 0, NULL);   /* MsgSend to ballast-ctl */
+    if (r != EOK) return r;
     _IO_SET_WRITE_NBYTES(ctp, n);
     ocb->attr->flags |= IOFUNC_ATTR_MTIME | IOFUNC_ATTR_CTIME;
     return EOK;

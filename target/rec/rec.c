@@ -1,7 +1,7 @@
 /*
  * ballast-rec - disturbance recorder for the facility's point of common coupling.
  *
- * Capture thread (SCHED_FIFO 50, REC partition): consumes every sample, counts lost
+ * Capture thread (SCHED_FIFO 100, CPU 1): consumes every sample, counts lost
  * samples, evaluates triggers. It never does file I/O.
  * Writer thread (SCHED_FIFO 12): when a trigger's post-window has passed, copies the
  * window out of the 8 s ring and writes an IEEE C37.111-2013 COMTRADE record.
