@@ -35,6 +35,10 @@ typedef struct {
 /* client side: connect now (so the controller learns of this client and gets a disconnect
  * pulse if it dies). Returns 0 or an errno. */
 int bl_ctl_connect(void);
+/* Least-privilege probe: may this process open the controller's command channel at all?
+   Opens and closes the channel without sending anything. 0 = allowed, else errno; on non-QNX
+   builds always ENOSYS. Used by ballast-pmu, which must NOT have this right under the policy. */
+int bl_ctl_probe(void);
 
 /* client side: send a command to ballast-ctl. Returns EOK or an errno. */
 int bl_ctl_command(bl_shm_t *s, uint32_t kind, float a, float b, int *handled_prio);

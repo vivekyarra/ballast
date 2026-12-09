@@ -25,6 +25,18 @@ int bl_ctl_connect(void)
     return 0;
 }
 
+int bl_ctl_probe(void)
+{
+#ifdef __QNX__
+    int c = name_open(BL_CTL_NAME, 0);
+    if (c == -1) return errno ? errno : EACCES;
+    name_close(c);
+    return 0;
+#else
+    return ENOSYS;
+#endif
+}
+
 int bl_ctl_command(bl_shm_t *s, uint32_t kind, float a, float b, int *handled_prio)
 {
 #ifdef __QNX__

@@ -112,6 +112,105 @@ static void send_cmd(uint32_t kind, float a, float b)
 static void cmd_ctl(uint32_t kind, float a, float b)   { send_cmd(kind, a, b); }
 static void cmd_plant(uint32_t kind, float a, float b) { send_cmd(kind, a, b); }
 
+
+/* ================================================================ real grid-event replay
+ * web/grid-events/<id>.csv: '#' header lines (name, nominal_hz, source, licence, ...), then
+ * "t_s,f_hz" at a fixed spacing. The plant plays the per-unit deviation (f - nominal) / nominal
+ * on the 60 Hz model; with Ballast ACTIVE the controller answers with its frequency response.
+ * Results (nadir, response, energy) are measured here and broadcast when the replay ends. */
+static char g_web[260] = "web";
+static struct {
+    int running; double t0;
+    double nadir_hz, nadir_t, ffr_peak, ffr_mwh, p_pre, p_min, first_resp_t, below_t;
+    uint32_t mode; uint64_t events0;
+    char id[48], name[64];
+} RP;
+
+static int replay_load(const char *id, double max_s)
+{
+    for (const char *c = id; *c; c++)
+        if (!((*c >= 'a' && *c <= 'z') || (*c >= '0' && *c <= '9') || *c == '-')) return -1;
+    char path[400]; snprintf(path, sizeof path, "%s/grid-events/%s.csv", g_web, id);
+    FILE *f = fopen(path, "rb"); if (!f) return -1;
+    char line[512], name[64] = ""; double nom = 0, t_prev = -1, dt = 0; uint32_t n = 0;
+    static float df[BL_REPLAY_MAX];
+    while (fgets(line, sizeof line, f)) {
+        if (line[0] == '#') {
+            if (!strncmp(line, "# name: ", 8)) { snprintf(name, sizeof name, "%.63s", line + 8); name[strcspn(name, "\r\n")] = 0; }
+            else if (!strncmp(line, "# nominal_hz: ", 14)) nom = atof(line + 14);
+            continue;
+        }
+        double t, hz;
+        if (sscanf(line, "%lf,%lf", &t, &hz) != 2) continue;          /* header row */
+        if (n >= BL_REPLAY_MAX || (max_s > 0 && t > max_s)) break;
+        if (t_prev >= 0) { double d = t - t_prev; if (dt == 0) dt = d; else if (fabs(d - dt) > 1e-6) { fclose(f); return -1; } }
+        t_prev = t;
+        df[n++] = (float)((hz - nom) / nom);
+    }
+    fclose(f);
+    if (nom <= 0 || n < 2 || dt <= 0) return -1;
+    if (atomic_load(&S->replay_active)) return -1;
+    memcpy(S->replay_df_pu, df, n * sizeof df[0]);
+    S->replay_n = n; S->replay_dt_s = (float)dt;
+    snprintf(S->replay_name, sizeof S->replay_name, "%s", name[0] ? name : id);
+    snprintf(RP.id, sizeof RP.id, "%s", id); snprintf(RP.name, sizeof RP.name, "%s", S->replay_name);
+    return 0;
+}
+
+static double latest_f(void)
+{
+    uint64_t wh = atomic_load(&S->w_head);
+    return wh ? S->ring[(wh - 1) % BL_RING_SAMPLES].f_hz : BL_F_NOM_HZ;
+}
+static double latest_p(void)
+{
+    uint64_t wh = atomic_load(&S->w_head);
+    return wh ? S->ring[(wh - 1) % BL_RING_SAMPLES].p_mw : 0;
+}
+
+static void replay_start(const char *id, double max_s)
+{
+    if (RP.running || replay_load(id, max_s) != 0) { fprintf(stderr, "ballast-ops: replay %s refused\n", id); return; }
+    RP.running = 1; RP.t0 = now_ms(); RP.mode = atomic_load(&S->mode);
+    RP.nadir_hz = 1e9; RP.nadir_t = 0; RP.ffr_peak = 0; RP.ffr_mwh = 0;
+    RP.p_pre = latest_p(); RP.p_min = 1e9; RP.first_resp_t = -1; RP.below_t = -1;
+    RP.events0 = atomic_load(&S->rec_events);
+    cmd_plant(BL_CMD_REPLAY, 1.0f, 0);
+    fprintf(stderr, "ballast-ops: replaying %s (%u points, %.1f s)\n", RP.name, S->replay_n, (S->replay_n - 1) * S->replay_dt_s);
+}
+
+static void replay_tick(double dt_s)
+{
+    if (!RP.running) return;
+    double el = (now_ms() - RP.t0) / 1000.0;
+    if (el < 0.5) return;                                   /* command in flight */
+    double f = latest_f(), p = latest_p(), ffr = S->ffr_mw;
+    if (f < RP.nadir_hz) { RP.nadir_hz = f; RP.nadir_t = el; }
+    if (p < RP.p_min) RP.p_min = p;
+    if (ffr > RP.ffr_peak) RP.ffr_peak = ffr;
+    if (ffr > 0) RP.ffr_mwh += ffr * dt_s / 3600.0;
+    if (RP.below_t < 0 && f < BL_F_NOM_HZ - 0.03) RP.below_t = el;          /* left the dead band */
+    if (RP.first_resp_t < 0 && ffr > 1.0) RP.first_resp_t = el;              /* > 1 MW of response */
+    if (atomic_load(&S->replay_active)) return;
+    RP.running = 0;
+    bl_jw_t w; bl_jw_init(&w); bl_jw_obj_begin(&w);
+    bl_jw_key_str(&w, "t", "replay"); bl_jw_key_str(&w, "status", "done");
+    bl_jw_key_str(&w, "id", RP.id); bl_jw_key_str(&w, "name", RP.name);
+    bl_jw_key_str(&w, "mode", RP.mode == BL_MODE_ACTIVE ? "ACTIVE" : "BYPASS");
+    bl_jw_key_num(&w, "nadir_hz", RP.nadir_hz); bl_jw_key_num(&w, "nadir_t_s", RP.nadir_t);
+    bl_jw_key_num(&w, "ffr_peak_mw", RP.ffr_peak); bl_jw_key_num(&w, "ffr_mwh", RP.ffr_mwh);
+    bl_jw_key_num(&w, "p_pre_mw", RP.p_pre); bl_jw_key_num(&w, "p_min_mw", RP.p_min);
+    bl_jw_key_num(&w, "events", (double)(atomic_load(&S->rec_events) - RP.events0));
+    bl_jw_key_str(&w, "attribution", "Supported by National Energy SO Open Data");
+    bl_jw_obj_end(&w);
+    char path[300]; snprintf(path, sizeof path, "%s/replay.json", g_events);
+    FILE *o = fopen(path, "wb"); if (o) { fwrite(w.buf, 1, w.len, o); fclose(o); }
+    bl_ws_broadcast(SRV, "/ws/ui", w.buf, w.len);
+    fprintf(stderr, "ballast-ops: replay done: nadir %.3f Hz, response peak %.1f MW, %.2f MWh (%s)\n",
+            RP.nadir_hz, RP.ffr_peak, RP.ffr_mwh, RP.mode == BL_MODE_ACTIVE ? "ACTIVE" : "BYPASS");
+    bl_jw_free(&w);
+}
+
 /* ================================================================ ramp rate + scoreboard */
 /* max |dP/dt| over the last second, from the 100 Hz decimated power series (50 ms span) */
 static double ramp_now(void)
@@ -583,7 +682,15 @@ static void on_ws_text(bl_conn_t *c, const char *msg, size_t len, void *u)
         else if (!strcmp(a, "stop")) commission_stop();
         return;
     }
-    if (C.running && (!strcmp(t, "set_mode") || !strcmp(t, "inject") || !strcmp(t, "stress"))) return;
+    if (C.running && (!strcmp(t, "set_mode") || !strcmp(t, "inject") || !strcmp(t, "stress") || !strcmp(t, "replay"))) return;
+    if (!strcmp(t, "replay")) {
+        char id[48] = "", a[16] = "start"; double max_s = 0;
+        bl_json_get_str(msg, "event", id, sizeof id); bl_json_get_str(msg, "action", a, sizeof a);
+        bl_json_get_num(msg, "max_s", &max_s);
+        if (!strcmp(a, "stop")) { cmd_plant(BL_CMD_REPLAY, 0.0f, 0); }
+        else replay_start(id, max_s);
+        return;
+    }
     if (!strcmp(t, "set_mode")) {
         char m[16] = ""; bl_json_get_str(msg, "mode", m, sizeof m);
         cmd_ctl(BL_CMD_SET_MODE, !strcmp(m, "ACTIVE") ? 1.0f : 0.0f, 0);
@@ -638,6 +745,11 @@ static int on_http(bl_conn_t *c, const char *method, const char *path, void *u)
         if (C.done_json[0]) bl_http_reply(c, 200, "application/json", C.done_json, strlen(C.done_json));
         else { char p[260]; snprintf(p, sizeof p, "%s/commissioning.json", g_events);
                if (!reply_file(c, p, "application/json")) bl_http_reply(c, 200, "application/json", "{}", 2); }
+        return 1;
+    }
+    if (!strcmp(path, "/replay.json")) {           /* result of the last real-event replay */
+        char p[300]; snprintf(p, sizeof p, "%s/replay.json", g_events);
+        if (!reply_file(c, p, "application/json")) bl_http_reply(c, 200, "application/json", "{}", 2);
         return 1;
     }
     if (!strcmp(path, "/api/status")) {
@@ -716,6 +828,14 @@ static void send_telemetry(void)
     bl_jw_key_bool(&w, "stress", g_stress);
     bl_jw_key_num(&w, "stress_cpu", g_stress_mask == CPU_CONTROLLER ? 2 : 3);   /* core the stress load runs on */
     bl_jw_key_num(&w, "ramp_mw_s", g_ramp_cur);
+    bl_jw_key_num(&w, "ffr_mw", S->ffr_mw);
+    if (atomic_load(&S->replay_active)) {
+        bl_jw_obj_key_begin(&w, "replay");
+        bl_jw_key_str(&w, "name", S->replay_name);
+        bl_jw_key_num(&w, "t_s", S->replay_t_s);
+        bl_jw_key_num(&w, "dur_s", (S->replay_n - 1) * S->replay_dt_s);
+        bl_jw_obj_end(&w);
+    }
     bl_jw_obj_key_begin(&w, "score");
     jw_score(&w, "bypass", &g_score[0]); jw_score(&w, "active", &g_score[1]);
     bl_jw_obj_end(&w);
@@ -835,7 +955,7 @@ int main(int argc, char **argv)
     const char *web = "web";
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-p") && i + 1 < argc) port = atoi(argv[++i]);
-        else if (!strcmp(argv[i], "-w") && i + 1 < argc) web = argv[++i];
+        else if (!strcmp(argv[i], "-w") && i + 1 < argc) { web = argv[++i]; snprintf(g_web, sizeof g_web, "%s", web); }
         else if (!strcmp(argv[i], "-s") && i + 1 < argc) g_sim_wanted = atoi(argv[++i]);
     }
     const char *d = getenv("BALLAST_EVENTS");
@@ -870,6 +990,7 @@ int main(int argc, char **argv)
             next_tel = t + 50;
             score_tick();
             commission_tick();
+            replay_tick(0.05);
             send_telemetry();
             static double next_prog = 0;
             if (C.running && t >= next_prog) { next_prog = t + 500; commission_broadcast_progress(); }

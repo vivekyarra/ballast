@@ -49,6 +49,12 @@ jobs:
       - name: Plant and recorder restart keep shared state (no wipe, no lost samples)
         run: bash tests/e2e/plant_restart.sh 8080
 
+      - name: Real grid-event replay (NESO data, 9 Aug 2019) with frequency response, BYPASS and ACTIVE
+        run: |
+          bash host/run_native.sh 8080 5
+          python3 tests/e2e/replay.py 127.0.0.1 8080 --max-s=60
+          bash host/run_native.sh stop
+
       - name: Upload logs and COMTRADE events
         if: always()
         uses: actions/upload-artifact@v4

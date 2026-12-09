@@ -425,3 +425,5 @@ body.commissioning #pSpec { flex: 1.1; }
 .stress { font-size: 11.5px; letter-spacing: .06em; }
 .srow span em { font-style: normal; font-size: 12px; font-weight: 800; letter-spacing: .06em; margin-left: 10px; padding: 0 6px; border-radius: 3px; }
 .srow span em.ok { color: #b8ffd8; background: #0d5a33; } .srow span em.bad { color: #fff; background: #7a1a26; }
+.banner.show.replay { border-color: var(--amber); box-shadow: 0 0 40px rgba(255,176,46,.2); } .banner.show.replay.on { border-color: var(--green); } .banner.show.replay.off { border-color: var(--red); }
+body.commissioning .elist .erow:nth-child(n+4) { display: none; }
