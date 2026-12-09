@@ -124,7 +124,7 @@ BALLAST_SECPOL=open   bash host/build_image.sh run   # regenerate: then bash hos
 Then open, from any device on the same network:
 - `http://<host>:8080/wall.html`: control-room wall (TV)
 - `http://<host>:8080/console.html`: operator console (iPad): mode, sag/frequency injection, stress, COMTRADE viewer
-- `http://<host>:8080/rack.html`: a phone becomes a GPU rack running real WebGPU/WebGL2 compute in lockstep
+- `http://<host>:8080/rack.html`: a phone, tablet or console browser (Edge on Xbox works) becomes a GPU rack running real compute in lockstep: WebGPU, else WebGL2, else JavaScript (a backend that never answers is skipped after 4 s; `?backend=webgl2` or `?backend=js` forces one)
 
 ## Also in this repo
 - **Codelab** (qnx/codelabs format): *Turn a Real-Time System into Files with a QNX 8.0 Resource Manager*: [`codelab/markdown/qnx-resmgr-telemetry/`](codelab/markdown/qnx-resmgr-telemetry/qnx-resmgr-telemetry.md)

@@ -171,15 +171,23 @@
     this.be = null; this.mode = 'idle'; this.duty = 0; this.running = false;
     this.job = null; this.chunks = 0;
   }
-  Engine.prototype.init = async function () {
-    const order = [makeWebGPU, makeWebGL2, makeJS];
+  Engine.prototype.init = async function (force) {
+    const all = { webgpu: makeWebGPU, webgl2: makeWebGL2, js: makeJS };
+    let order = [makeWebGPU, makeWebGL2, makeJS];
+    if (force && all[String(force).toLowerCase()]) order = [all[String(force).toLowerCase()], makeJS];
     for (let i = 0; i < order.length; i++) {
-      try { this.be = await order[i](); break; } catch (e) { /* try next backend */ }
+      try {
+        /* a browser can expose an API whose setup never answers (e.g. requestAdapter on some
+           consoles/TVs): give each GPU backend 4 s, then move on */
+        this.be = order[i] === makeJS ? await makeJS() :
+          await Promise.race([order[i](), sleep(4000).then(function () { throw new Error('timeout'); })]);
+        break;
+      } catch (e) { /* try next backend */ }
     }
     this.post({ t: 'ready', backend: this.be.name });
   };
   Engine.prototype.handle = function (m) {
-    if (m.cmd === 'init') { this.init(); return; }
+    if (m.cmd === 'init') { this.init(m.force); return; }
     if (!this.be) return;
     if (m.cmd === 'work') {
       if (this.job) this.finish(true);
