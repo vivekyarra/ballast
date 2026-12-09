@@ -61,7 +61,9 @@ static int render(int which, char *buf, int cap)
             "events       %llu\n"
             "sched        plant[%s] rec[%s] ctl[%s] ops[%s]\n"
             "clock_tick   %.0f us\n"
-            "ctl_wake_late_us  <50:%llu <100:%llu <250:%llu <500:%llu <1000:%llu <5000:%llu >=5000:%llu\n",
+            "ctl_wake_late_us  <50:%llu <100:%llu <250:%llu <500:%llu <1000:%llu <5000:%llu >=5000:%llu\n"
+            "freq_response %.1f MW from storage%s%s\n"
+            "least_priv   ballast-pmu -> ballast-ctl command channel: %s\n",
             atomic_load(&S->mode) == BL_MODE_ACTIVE ? "ACTIVE" : "BYPASS",
             rt_name(atomic_load(&S->rt_state)),
             sm ? sm->p_mw : 0.0, sm ? sm->v_pu : 0.0, sm ? sm->f_hz : 0.0,
@@ -78,7 +80,13 @@ static int render(int which, char *buf, int cap)
             (unsigned long long)atomic_load(&S->ctl_late_hist[0]), (unsigned long long)atomic_load(&S->ctl_late_hist[1]),
             (unsigned long long)atomic_load(&S->ctl_late_hist[2]), (unsigned long long)atomic_load(&S->ctl_late_hist[3]),
             (unsigned long long)atomic_load(&S->ctl_late_hist[4]), (unsigned long long)atomic_load(&S->ctl_late_hist[5]),
-            (unsigned long long)atomic_load(&S->ctl_late_hist[6]));
+            (unsigned long long)atomic_load(&S->ctl_late_hist[6]),
+            S->ffr_mw, atomic_load(&S->replay_active) ? "  replaying: " : "",
+            atomic_load(&S->replay_active) ? S->replay_name : "",
+            S->pmu_ctl_probe < 0 ? "not checked" :
+            S->pmu_ctl_probe == 0 ? "OPEN (no security policy restricts it)" :
+            (S->pmu_ctl_probe == EACCES || S->pmu_ctl_probe == EPERM) ? "DENIED by security policy" :
+            S->pmu_ctl_probe == ENOSYS ? "n/a (not QNX)" : strerror(S->pmu_ctl_probe));
         break;
     case N_RACKS: {
         n = snprintf(buf, (size_t)cap, "id label    src   state    power_mw filler offset_ms name\n");

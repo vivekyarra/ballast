@@ -67,6 +67,7 @@ int main(int argc, char **argv)
     double ess = 0.0, soc = 0.6;
     double sag_depth = 1.0, sag_until = -1.0;
     double fstep = 0.0, fstep_until = -1.0;
+    double replay_t0 = 0.0;
     uint32_t last_cmd_seq = 0;
     double low_v_time[BL_MAX_RACKS] = {0};
     double ups_since[BL_MAX_RACKS] = {0};
@@ -104,6 +105,10 @@ int main(int argc, char **argv)
             } else if (s->cmd_plant.kind == BL_CMD_INJECT_FREQ) {
                 fstep = s->cmd_plant.a;
                 fstep_until = t_now + s->cmd_plant.b / 1000.0;
+            } else if (s->cmd_plant.kind == BL_CMD_REPLAY) {
+                if (s->cmd_plant.a > 0.5f && s->replay_n >= 2 && s->replay_n <= BL_REPLAY_MAX && s->replay_dt_s > 0) {
+                    replay_t0 = t_now; atomic_store(&s->replay_active, 1);
+                } else atomic_store(&s->replay_active, 0);
             }
         }
 
@@ -154,6 +159,18 @@ int main(int argc, char **argv)
             m.xd += xdd * dt;
             m.x += m.xd * dt;
             double f = BL_F_NOM_HZ + m.x + ((t < fstep_until) ? fstep : 0.0);
+            if (atomic_load_explicit(&s->replay_active, memory_order_relaxed)) {
+                /* real recorded event: its per-unit deviation, applied to the 60 Hz model */
+                double tr = t - replay_t0, pos = tr / s->replay_dt_s;
+                uint32_t i0 = (uint32_t)pos;
+                if (i0 + 1 >= s->replay_n) { atomic_store(&s->replay_active, 0); }
+                else {
+                    double a = pos - (double)i0;
+                    double dfpu = s->replay_df_pu[i0] * (1.0 - a) + s->replay_df_pu[i0 + 1] * a;
+                    f = BL_F_NOM_HZ * (1.0 + dfpu) + m.x;
+                    s->replay_t_s = (float)tr;
+                }
+            }
 
             /* ---- voltage: source (with sag) minus drop across the line ---- */
             double vsrc = (t < sag_until) ? sag_depth : 1.0;

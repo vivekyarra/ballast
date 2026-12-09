@@ -35,12 +35,14 @@
       else if (m.t === 'spectrum') onSpectrum(m);
       else if (m.t === 'event') onEvent(m, true);
       else if (m.t === 'commission') onCommission(m);
+      else if (m.t === 'replay') onReplayDone(m);
     },
   }, { staleMs: 3500 });
 
   /* ----------------------------------------------------------------- telemetry */
   function onTelemetry(m) {
     S.tel = m;
+    replayBanner(m);
     ts.push(performance.now(), m.p_mw, m.ess_mw, m.v_pu, m.f_hz, m.rt_state && m.rt_state !== 'NORMAL' ? 1 : 0);
 
     BL.setText($('pBig').firstChild, BL.fmt.fix(m.p_mw, 1));
@@ -195,6 +197,38 @@
     BL.setText($('bnLeft'), left >= 0.05 ? left.toFixed(0) + ' s' : '');
   }
   setInterval(tickBanner, 100);
+
+  /* ------------------------------------------------------- real-event replay banner */
+  const rp = { shown: false, until: 0 };
+  function showReplayBanner(label, title, cap, cls, frac, left) {
+    BL.setText($('bnPhase'), label); BL.setText($('bnTitle'), title); BL.setText($('bnCap'), cap);
+    BL.setClass(banner, 'banner show replay' + (cls ? ' ' + cls : '') + (cap.length > 96 ? ' long' : ''));
+    $('bnBar').style.width = (100 * frac).toFixed(1) + '%';
+    BL.setText($('bnLeft'), left);
+    document.body.classList.add('commissioning');
+    rp.shown = true;
+  }
+  function replayBanner(m) {
+    if (cm.shown) return;                              // commissioning owns the banner
+    const r = m.replay;
+    if (r) {
+      const act = m.mode === 'ACTIVE';
+      const cap = 'Recorded GB grid frequency (NESO 1-second data), applied to this 60 Hz model: ' + m.f_hz.toFixed(2) + ' Hz. ' +
+        (act ? 'Ballast answers with ' + Math.max(0, m.ffr_mw).toFixed(0) + ' MW from storage.' : 'Ballast is in BYPASS: no response.');
+      showReplayBanner('REAL EVENT', r.name.replace(/\s*\(.*\)$/, ''), cap, act ? 'on' : 'off',
+                       Math.min(1, r.t_s / Math.max(1, r.dur_s)), Math.max(0, r.dur_s - r.t_s).toFixed(0) + ' s');
+    } else if (rp.shown && performance.now() > rp.until) {
+      rp.shown = false; endBanner();
+    }
+  }
+  function onReplayDone(m) {
+    if (m.status !== 'done' || cm.shown) return;
+    const cap = 'Lowest frequency ' + m.nadir_hz.toFixed(2) + ' Hz. ' + (m.mode === 'ACTIVE'
+      ? 'Ballast delivered up to ' + m.ffr_peak_mw.toFixed(0) + ' MW (' + m.ffr_mwh.toFixed(2) + ' MWh) of frequency response.'
+      : 'Ballast was in BYPASS and delivered no response.') + ' ' + m.events + ' COMTRADE record(s). Supported by National Energy SO Open Data.';
+    showReplayBanner('REPLAY DONE', m.name.replace(/\s*\(.*\)$/, ''), cap, m.mode === 'ACTIVE' ? 'on' : 'off', 1, '');
+    rp.until = performance.now() + 15000;
+  }
 
   /* --------------------------------------------------------------- certificate */
   const certOv = $('certOv');

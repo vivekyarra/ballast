@@ -11,14 +11,14 @@ NERC's May 2026 alert asks utilities to establish a **commissioning process** fo
 
 | | Criterion (example limits) | Measured on QNX 8.0 | |
 |---|---|---|---|
-| C1 | Forced oscillation, Ballast ON ≤ 5 MW | 0.5 MW (OFF: 27.2 MW, −98%) | PASS |
+| C1 | Forced oscillation, Ballast ON ≤ 5 MW | 0.2 MW (OFF: 27.2 MW, −99%) | PASS |
 | C2 | Ride-through, 0.7 pu sag for 300 ms: 0 racks lost | 0 of 5 (OFF: 5 of 5) | PASS |
-| C3 | Ramp rate (99th percentile of 50 ms spans), Ballast ON ≤ 150 MW/s | P99 63 MW/s, peak 69 (OFF: P99 823, peak 849) | PASS |
-| C4 | Disturbance recording: 0 samples lost, faults recorded | 0 lost of 598,012; 3 COMTRADE records | PASS |
-| C5 | 1 kHz control loop meets its deadlines under gateway stress: ≥ 90% of ticks on time **and** ≥ same-mode baseline − 5 points (skipped ticks count as missed), with the stress first on the gateway's core, then moved onto the controller's own core | 98.4% (gateway core), 99.8% (controller's core); baseline 99.8% | PASS |
-| C6 | Gateway priority escalation refused | refused (Operation not permitted) | PASS |
+| C3 | Ramp rate (99th percentile of 50 ms spans), Ballast ON ≤ 150 MW/s | P99 63 MW/s, peak 68 (OFF: P99 818, peak 847) | PASS |
+| C4 | Disturbance recording: 0 samples lost, faults recorded | 0 lost of 570,337; 3 COMTRADE records | PASS |
+| C5 | 1 kHz control loop meets its deadlines under gateway stress: ≥ 90% of ticks on time **and** ≥ same-mode baseline − 5 points (skipped ticks count as missed), with the stress first on the gateway's core, then moved onto the controller's own core | 99.1% (gateway core), 97.7% (controller's core); baseline 99.7% | PASS |
+| C6 | Gateway priority escalation refused | refused (Operation not permitted), by the gateway's own lock and by the security policy | PASS |
 
-One certificate (run 1 of 2 on the final build; run 2: C1 0.4 MW, C3 P99 63 MW/s, C5 99.5% / 100.0%, 0 of 1,142,798 samples lost). Both on QNX 8.0 in QEMU/KVM under WSL2, with the laptop otherwise idle. C5 can fail: with seven other VMs loading the same laptop it did (90.7% under stress vs 98.0% baseline). See [Timing](#timing).
+Measured on QNX 8.0 in QEMU/KVM under WSL2 with the **security policy enforced** (`BALLAST_SECPOL=secure`) and the laptop otherwise idle. Earlier builds without the policy passed too (for example C5 98.4% / 99.8%, 99.5% / 100.0%). C5 can fail: with seven other VMs loading the same laptop it did (90.7% under stress vs 98.0% baseline). See [Timing](#timing).
 
 ### Why QNX
 Ballast is built from QNX mechanisms, not just POSIX real-time calls:
@@ -30,11 +30,14 @@ Ballast is built from QNX mechanisms, not just POSIX real-time calls:
 - **Startup customization** so the guest keeps correct time under nested KVM (`startup-x86 -f`).
 - **A pulse-driven 1 kHz tick**: `timer_create` → `SIGEV_PULSE` → `MsgReceivePulse` with `procmgr_timer_tolerance` high-resolution timers (QNX 8.0 keeps a 1 ms clock tick; `ClockPeriod()` is not supported). A thread that receives a pulse runs at the pulse's priority, so the tick pulse carries the loop's own priority on a fixed-priority channel (`pidin` shows the loop at `90f`). `BALLAST_TICK=sleep` selects absolute `clock_nanosleep` instead; on the same idle host both met C5 with similar margins.
 
+- **A security policy the kernel enforces (secpol).** Each Ballast process runs as its own security type, and QNX's policy grants each only what it was observed to need: the plant may raise itself to priority 80, the controller to 90, the recorder to 100, the gateway to 10. The network-facing synchrophasor server **cannot even open the controller's command channel**: it tries at startup and `/dev/ballast/status` reports `DENIED by security policy`. The policy was generated with `secpolgenerate` while every feature ran, then reviewed by hand; two generated rules were tightened (see the header of [`target/qnx/ballast.secpol`](target/qnx/ballast.secpol)). Build with `BALLAST_SECPOL=secure`; commissioning, SLM restarts, replay and the synchrophasor stream all pass with it enforced.
+
 QNX OS 8.0 has no adaptive partitioning (APS), so Ballast doesn't claim it.
 
 ### Speaks the grid's language
 - **IEEE C37.118.2-2011 synchrophasor stream** on port 4712 (`ballast-pmu`): voltage, positive-sequence and current phasors, frequency, ROCOF, power and status at 30 or 60 frames/s. It is the format grid operators use to watch for oscillations, so tools such as openPDC or a PMU connection tester can display Ballast's measurements. The stream flags honestly that the clock is not GPS-locked.
-- **IEEE C37.111-2013 COMTRADE** fault records for every disturbance.
+- **IEEE C37.111-2013 COMTRADE** fault records for every disturbance (one record per frequency excursion, however long it lasts).
+- **Replays a real grid event.** The GB power cut of 9 August 2019: NESO's recorded 1-second grid frequency (lowest 48.787 Hz on a 50 Hz system), replayed as a per-unit deviation on Ballast's 60 Hz model. With Ballast ACTIVE, its **fast frequency response** discharges storage in proportion to the frequency deviation (full 30 MW at 0.5 Hz low; the other 10 MW of storage and the power floor keep damping the training oscillation): on QNX, with the security policy enforced, the facility's grid draw fell from 60 MW to 23 MW during the event, 0.81 MWh delivered, with no oscillation alarm and one COMTRADE record. In BYPASS, nothing responds. Console: *Replay a real grid event*. Data: *Supported by National Energy SO Open Data* (NESO Open Data Licence).
 
 **Ballast and Grid Relay Lab are complementary, not duplicates:** a protection relay protects the line; Ballast shapes the load on it.
 
@@ -48,16 +51,18 @@ QNX OS 8.0 has no adaptive partitioning (APS), so Ballast doesn't claim it.
 ## Measurements (QNX 8.0, QEMU/KVM)
 | | Ballast off (bypass) | Ballast on |
 |---|---|---|
-| Forced oscillation from synchronized training (0.8 Hz) | **27.2 MW** | **0.6 MW** |
+| Forced oscillation from synchronized training (0.8 Hz) | **27.2 MW** | **0.2 MW** |
 | Voltage sag 0.7 pu / 300 ms | **5 of 5 racks drop to backup** (69 → 9 MW) | **0 racks drop**: ride-through held |
 | Disturbance recording | 0 samples lost | **0 samples lost** in every run, including gateway stress, the gateway being killed and the plant being killed and restarted by SLM |
 | Gateway tries to escalate to FIFO 99 | n/a | **refused** (Operation not permitted: abilities dropped and locked) |
 | Non-root `echo ACTIVE > /dev/ballast/mode` | n/a | **Permission denied** |
+| Real event: GB 9 Aug 2019 frequency (NESO data), 120 s | no response; facility keeps drawing | **30 MW frequency response**, grid draw 60 → 23 MW, 0.81 MWh, oscillation stays damped; replayed nadir 58.545 Hz (recording 48.787 Hz × 60/50 = 58.544) |
+| Synchrophasor server opens the controller's command channel | n/a | **denied by the security policy** (`BALLAST_SECPOL=secure`) |
 
 *Measured on **QNX OS 8.0 x86_64 in QEMU/KVM** by Ballast's own software (`tests/e2e/scenario.py`, `host/qnx_checks.sh`). The grid is a model; rack timing comes from real compute; rack power is modeled (or measured from a GPU with `tools/gpu_bridge.py`).*
 
 ## Timing
-All figures come from Ballast's own software on QNX 8.0 in QEMU/KVM inside WSL2 (Windows → Hyper-V → WSL2 → KVM → QNX), not real hardware. When the host pauses a virtual CPU, QNX sees that time as if the thread had been running; those ticks are counted as missed, not hidden.
+All figures come from Ballast's own software on QNX 8.0 in QEMU/KVM inside WSL2 (Windows → Hyper-V → WSL2 → KVM → QNX), not real hardware. When the host pauses a virtual CPU, QNX sees that time as if the thread had been running; those ticks are counted as missed, not hidden. [`host/run_whpx.ps1`](host/run_whpx.ps1) boots the same image with QEMU for Windows on the Windows Hypervisor Platform, one layer fewer; it needs that Windows feature enabled (administrator, reboot) and has not been measured yet.
 
 On an otherwise idle laptop: 98–100% of 1 kHz control ticks on time across baseline and both stress windows; 99.9–100% of wake-ups within 1 ms; under 1 µs mean execution per tick. The on-time ratio depends on what else the host runs: with seven other VMs on the same laptop the baseline fell to 98.0% and stress on the gateway core to 90.7%, and C5 failed. Close other applications and VMs before a demo.
 
@@ -90,6 +95,8 @@ On an otherwise idle laptop: 98–100% of 1 kHz control ticks on time across bas
 | **Disconnect pulses**: `_PULSE_CODE_DISCONNECT` tells the controller the instant a client (the gateway) dies | [`target/ctl/ctl.c`](target/ctl/ctl.c) `cmd_thread()` |
 | **SLM** supervision: each process an SLM component with dependencies and `<SLM:repair>restart</SLM:repair>` | [`host/build_image.sh`](host/build_image.sh) (`slm.custom`) |
 | **IEEE C37.118.2-2011** synchrophasor server (port 4712) | [`target/pmu/pmu.c`](target/pmu/pmu.c) |
+| **Security policy (secpol)**: one security type per process (`<SLM:type>`), policy generated with `secpolgenerate`, reviewed, and enforced (`--secpol=secure`); the synchrophasor server is denied the controller's channel | [`target/qnx/ballast.secpol`](target/qnx/ballast.secpol), [`host/build_image.sh`](host/build_image.sh), [`host/secpol_exercise.sh`](host/secpol_exercise.sh), [`target/pmu/pmu.c`](target/pmu/pmu.c) probe |
+| Real-event replay and fast frequency response: replay validated and forwarded over the same `MsgSend` control plane | [`target/plant/plant.c`](target/plant/plant.c), [`target/ctl/ctl.c`](target/ctl/ctl.c), [`target/ops/ops.c`](target/ops/ops.c) |
 | Fallback without SLM: shell respawn of best-effort services | [`target/qnx/ballast-start.sh`](target/qnx/ballast-start.sh) (`BALLAST_SLM=0`) |
 
 > **Note on QNX 8.0:** QNX OS 8.0 does **not** provide the adaptive partitioning scheduler (APS); QNX's documentation states this. Ballast isolates its critical paths with the mechanisms 8.0 *does* provide: FIFO priorities, CPU runmasks, sporadic-server budgets and thread CPU clocks.
@@ -108,6 +115,11 @@ make qnx                      # -> build/qnx-x86_64/ballast-{plant,rec,ctl,ops,d
 make && make test
 bash host/run_native.sh 8080 5     # then open http://localhost:8080/
 python3 tests/e2e/scenario.py      # four-phase scenario
+python3 tests/e2e/replay.py        # real 9 Aug 2019 GB event, BYPASS and ACTIVE
+
+# 3. Security policy enforced by the QNX kernel (see target/qnx/ballast.secpol)
+BALLAST_SECPOL=secure bash host/build_image.sh run
+BALLAST_SECPOL=open   bash host/build_image.sh run   # regenerate: then bash host/secpol_exercise.sh
 ```
 Then open, from any device on the same network:
 - `http://<host>:8080/wall.html`: control-room wall (TV)
@@ -122,10 +134,13 @@ Then open, from any device on the same network:
 - **Synchrophasor client test**: [`tests/pmu/`](tests/pmu/) (CRC, rates, phasor and power consistency)
 - **Codelab PR**: [qnx/codelabs#118](https://github.com/qnx/codelabs/pull/118)
 - **Phones on Wi-Fi**: [`host/enable_lan_access.ps1`](host/enable_lan_access.ps1) (run as administrator)
+- **Real grid event data**: [`web/grid-events/gb-2019-08-09.csv`](web/grid-events/gb-2019-08-09.csv), unmodified 1-second values from NESO's System Frequency Data, with source, report and licence in its header
+- **Demo recording**: [`host/record_wall.ps1`](host/record_wall.ps1) records the wall during a commissioning run
 
 ## Honesty
 - The grid and the facility's electrical scale are a **model** (hardware-in-the-loop stand-in). Ballast is a **prototype controller**, not a certified protective device.
 - Rack **timing** is real compute on phones; rack **power** is modeled from busy/idle state.
+- In the real-event replay the recorded frequency is a **boundary condition**: Ballast cannot change what the GB grid did in 2019, so the replay measures Ballast's response (MW, MWh), not an effect on that frequency. The event happened on a 50 Hz grid; it is replayed as a per-unit deviation on a 60 Hz model.
 - In line with the QNX Everywhere licence, this project publishes **no benchmarks of QNX itself and no comparison with other operating systems**; all figures describe Ballast's own software.
 
 ## Why it matters (sources)

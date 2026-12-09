@@ -208,6 +208,7 @@ int main(void)
     double last_trig_t = -1e9;
     uint32_t prev_alarm = 0;
     int prev_ups = 0;
+    int f_out = 0, f_pending = 0; double f_back_t = -1;   /* frequency excursion: one record each */
     float p_hist[256]; int ph_i = 0, ph_n = 0;           /* ~50 ms of P at 4800 Hz, decimated x10 */
     int dec = 0;
     double next = bl_now_s();
@@ -242,14 +243,24 @@ int main(void)
             int ups = 0;
             for (uint32_t r = 0; r < atomic_load(&S->n_racks) && r < BL_MAX_RACKS; r++)
                 ups += (int)atomic_load(&S->racks[r].on_ups);
+            /* a frequency excursion is one disturbance however long it lasts: it is recorded once
+               (as soon as the re-arm time allows) and re-arms only after frequency has been back
+               within 0.05 Hz for 10 s */
+            float fdev = fabsf(sm->f_hz - 60.0f);
+            if (fdev > 0.08f) { if (!f_out) { f_out = 1; f_pending = 1; } f_back_t = -1; }
+            else if (f_out && fdev < 0.05f) {
+                if (f_back_t < 0) f_back_t = sm->t_s;
+                else if (sm->t_s - f_back_t > 10.0) f_out = 0;
+            }
             if (sm->v_pu < 0.90f) kind = "SAG";
             else if (ups > prev_ups && ups >= 2) kind = "LOADLOSS";
-            else if (fabsf(sm->f_hz - 60.0f) > 0.08f) kind = "FREQ";
+            else if (f_pending) kind = "FREQ";
             else if (alarm && !prev_alarm) kind = "OSC";
             prev_ups = ups;
             (void)p_hist; (void)ph_n;
             if (kind && sm->t_s > 10.0 && sm->t_s - last_trig_t > REARM_S) {
                 last_trig_t = sm->t_s;
+                if (kind[0] == 'F') f_pending = 0;          /* "FREQ": this excursion is recorded */
                 pthread_mutex_lock(&q_mx);
                 int nh = (q_head + 1) % MAXQ;
                 if (nh != q_tail) {

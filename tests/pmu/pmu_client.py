@@ -124,6 +124,11 @@ class Shm:
             os.close(fd)
             magic = struct.unpack_from("<I", self.m, 0)[0]
             self.ok = magic == 0x42414C4C
+            if self.ok:
+                # only cross-check against a LIVE local plant: a segment left over from an earlier
+                # run (or a PMU stream from another machine, e.g. the QNX target) is not comparable
+                h0 = self.head(); time.sleep(0.3)
+                self.ok = self.head() > h0
         except OSError:
             pass
 
@@ -152,7 +157,7 @@ def run(a):
     st = Stream(a.host, a.port)
     shm = Shm()
     if not shm.ok:
-        print("WARN: /dev/shm/ballast not readable, plant cross-checks skipped")
+        print("NOTE: no live local plant (/dev/shm/ballast); cross-checks against the plant skipped")
 
     if not a.auto:
         st.send(cmd_frame(a.id, 0x0005))

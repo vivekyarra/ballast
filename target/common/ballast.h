@@ -10,11 +10,12 @@
 
 #define BL_SHM_NAME        "/ballast"
 #define BL_MAGIC           0x42414C4Cu /* "BALL" */
-#define BL_VERSION         2u
+#define BL_VERSION         3u
 
 #define BL_F_NOM_HZ        60.0
 #define BL_FS_HZ           4800u              /* 80 samples per 60 Hz cycle */
 #define BL_RING_SAMPLES    (BL_FS_HZ * 8u)    /* 8 s of history */
+#define BL_REPLAY_MAX      1200u              /* recorded-event points (20 min at 1 s) */
 #define BL_MAX_RACKS       16
 #define BL_CTL_HZ          1000u
 #define BL_PWR_FS_HZ       100u               /* decimated power series for the detector */
@@ -68,7 +69,8 @@ typedef struct {
 } bl_cmd_t;
 
 typedef enum {
-    BL_CMD_NONE = 0, BL_CMD_SET_MODE = 1, BL_CMD_INJECT_SAG = 2, BL_CMD_INJECT_FREQ = 3
+    BL_CMD_NONE = 0, BL_CMD_SET_MODE = 1, BL_CMD_INJECT_SAG = 2, BL_CMD_INJECT_FREQ = 3,
+    BL_CMD_REPLAY = 4             /* play the recorded event in replay_* (a = 1 start, 0 stop) */
 } bl_cmd_kind_t;
 
 typedef struct {
@@ -112,6 +114,18 @@ typedef struct {
     /* process ids (status display); chid_* are unused, kept for layout compatibility */
     int32_t pid_plant, pid_rec, pid_ctl, pid_ops;
     int32_t chid_rec, chid_ctl;
+    /* fast frequency response (ctl): storage discharge commanded because frequency is low */
+    float    ffr_mw;
+    /* least-privilege probe by ballast-pmu: 0 = it CAN open the controller's command channel,
+       else the errno (EACCES under the security policy); -1 = not run */
+    int32_t  pmu_ctl_probe;
+    /* replay of a real recorded grid event (ops loads the trace, the plant plays it) */
+    float    replay_df_pu[BL_REPLAY_MAX];   /* frequency deviation, per unit of nominal */
+    uint32_t replay_n;                      /* points */
+    float    replay_dt_s;                   /* spacing */
+    char     replay_name[64];
+    _Atomic uint32_t replay_active;
+    float    replay_t_s;                    /* position in the trace */
 } bl_shm_t;
 
 /* shm helpers (target/common/shm.c) */

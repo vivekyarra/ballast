@@ -27,6 +27,7 @@
       if (m.t === 'telemetry') onTelemetry(m);
       else if (m.t === 'event') onEvent(m, true);
       else if (m.t === 'commission') onCommission(m);
+      else if (m.t === 'replay' && m.status === 'done') showReplay(m);
     },
   }, { staleMs: 4000 });
   const send = function (o) { return conn.send(o); };
@@ -153,6 +154,16 @@
   $('bSag').addEventListener('click', function () {
     const ok = send({ t: 'inject', kind: 'sag', depth_pu: +rDepth.value, dur_ms: +rDur.value });
     toast(ok ? 'Sag injected: ' + (+rDepth.value).toFixed(2) + ' pu for ' + rDur.value + ' ms' : 'Not connected');
+  });
+  function showReplay(m) {
+    if (!m || m.status !== 'done') return;
+    BL.setText($('replayRes'), 'Last replay (' + m.mode + '): lowest ' + m.nadir_hz.toFixed(3) + ' Hz; response peak ' +
+      m.ffr_peak_mw.toFixed(1) + ' MW, ' + m.ffr_mwh.toFixed(2) + ' MWh; ' + m.events + ' COMTRADE record(s).');
+  }
+  fetch('/replay.json').then(function (r) { return r.json(); }).then(showReplay).catch(function () { /* none yet */ });
+  $('bReplay').addEventListener('click', function () {
+    const ok = send({ t: 'replay', event: 'gb-2019-08-09', max_s: 120 });
+    toast(ok ? 'Replaying the 9 Aug 2019 GB event (2 min)' : 'Not connected');
   });
   $('bFreq').addEventListener('click', function () {
     const ok = send({ t: 'inject', kind: 'freq', df_hz: +rDf.value, dur_ms: +rDfDur.value });

@@ -14,12 +14,12 @@ trap cleanup EXIT
 
 bash host/run_native.sh 8080 5 >/dev/null || exit 2
 sleep 2
-"$BIN/ballast-pmu"                       > /tmp/ballast/pmu.log  2>&1 & PIDS+=($!)
-"$BIN/ballast-pmu" -a -p 4713 -i 7 -r 60 > /tmp/ballast/pmu2.log 2>&1 & PIDS+=($!)
+"$BIN/ballast-pmu" -p 14712              > /tmp/ballast/pmu.log  2>&1 & PIDS+=($!)
+"$BIN/ballast-pmu" -a -p 14713 -i 7 -r 60 > /tmp/ballast/pmu2.log 2>&1 & PIDS+=($!)
 sleep 1
 rc=0
 
-echo "== A: command-driven (id 1, 30 fps, port 4712), with 3 stalled clients ============"
+echo "== A: command-driven (id 1, 30 fps, port 14712), with 3 stalled clients ============"
 python3 - <<'PY' &
 # three clients that turn transmission on and never read: must not disturb anyone else
 import socket, struct, sys, time
@@ -27,16 +27,16 @@ sys.path.insert(0, "tests/pmu")
 from pmu_client import cmd_frame
 socks = []
 for _ in range(3):
-    s = socket.create_connection(("127.0.0.1", 4712)); s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 2048)
+    s = socket.create_connection(("127.0.0.1", 14712)); s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 2048)
     s.sendall(cmd_frame(1, 0x0002)); socks.append(s)
 time.sleep(12)
 PY
 STALL=$!; PIDS+=($STALL)
 sleep 1
-python3 tests/pmu/pmu_client.py --port 4712 --id 1 --rate 30 --frames 90 || rc=1
+python3 tests/pmu/pmu_client.py --port 14712 --id 1 --rate 30 --frames 90 || rc=1
 
-echo "== B: auto-start (-a), id 7, 60 fps, port 4713 ======================================"
-python3 tests/pmu/pmu_client.py --port 4713 --id 7 --rate 60 --frames 240 --auto || rc=1
+echo "== B: auto-start (-a), id 7, 60 fps, port 14713 ======================================"
+python3 tests/pmu/pmu_client.py --port 14713 --id 7 --rate 60 --frames 240 --auto || rc=1
 
 kill $STALL 2>/dev/null
 echo "== C: server survived ==============================================================="

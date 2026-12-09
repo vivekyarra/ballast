@@ -75,6 +75,19 @@ Client → server (console):
 {"t":"stress","on":true}                    // floods ballast-ops; its SCHED_SPORADIC budget keeps rec/ctl unaffected
 {"t":"ack","id":"EV0003"}
 {"t":"sim_racks","count":5}                 // number of simulated racks to add
+{"t":"replay","event":"gb-2019-08-09","max_s":120}   // replay a real recorded grid event (see below)
+{"t":"replay","action":"stop"}
+```
+
+### Real grid-event replay
+`web/grid-events/<id>.csv` holds a recorded event: `#` header lines (`name`, `nominal_hz`, `source`, `licence`, `attribution`), then `t_s,f_hz` at a fixed spacing. `ballast-ops` loads it into shared memory (`replay_df_pu[]`, at most 1,200 points) and sends `BL_CMD_REPLAY` to `ballast-ctl`, which validates it and forwards it to `ballast-plant`. The plant plays the per-unit deviation `(f − nominal) / nominal` on its 60 Hz model, interpolating between points. With Ballast ACTIVE the controller's **frequency response** answers: outside a ±0.03 Hz dead band, storage output proportional to the deviation, full ±30 MW at ±0.5 Hz (discharging when frequency is low). It uses storage only: the power floor that damps the training oscillation is kept, and 10 MW of the 40 MW storage rating stays available for damping. The oscillation detector removes the linear trend from its 20 s window and searches from 0.2 Hz, so the load step caused by the response is not mistaken for an oscillation.
+
+Included: `gb-2019-08-09`, the GB power cut of 9 August 2019, 300 s from 16:52:20 BST at 1 s resolution, unmodified values from NESO's System Frequency Data (lowest 48.787 Hz at 16:53:49). Licence: NESO Open Data Licence. Attribution: *Supported by National Energy SO Open Data*.
+
+During a replay, telemetry carries `"replay":{"name":...,"t_s":...,"dur_s":...}` and `"ffr_mw"`. At the end, `ballast-ops` broadcasts and stores (`GET /replay.json`):
+```json
+{"t":"replay","status":"done","id":"gb-2019-08-09","name":"...","mode":"ACTIVE","nadir_hz":58.54,"nadir_t_s":89,
+ "ffr_peak_mw":40,"ffr_mwh":0.9,"p_pre_mw":56,"p_min_mw":20,"events":1,"attribution":"Supported by National Energy SO Open Data"}
 ```
 
 ## HTTP (ballast-ops)

@@ -15,6 +15,7 @@
  */
 #include "../common/ballast.h"
 #include "../common/rt.h"
+#include "../common/ctlmsg.h"
 #include <complex.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -394,6 +395,14 @@ int main(int argc, char **argv)
     tables();
     S = bl_shm_open(0);
     if (!S) return 1;
+    {   /* least privilege: this network-facing, read-only server must not be able to command
+           the controller. Report whether the system (QNX security policy) lets it try. */
+        int pr = bl_ctl_probe();
+        ((bl_shm_t *)S)->pmu_ctl_probe = pr;     /* the one field this reader publishes */
+        fprintf(stderr, "ballast-pmu: controller command channel %s\n",
+                pr == 0 ? "OPENABLE (no security policy restricts this process)" :
+                pr == ENOSYS ? "not applicable (not QNX)" : strerror(pr));
+    }
     bl_rt_hires_timers("ballast-pmu", 10000);
     bl_rt_fifo("ballast-pmu", 20, 0);
 

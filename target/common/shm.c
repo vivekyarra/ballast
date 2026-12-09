@@ -46,6 +46,7 @@ bl_shm_t *bl_shm_open(int create)
         s->version = BL_VERSION;
         atomic_store(&s->mode, BL_MODE_BYPASS);
         s->soc = 0.6f;
+        s->pmu_ctl_probe = -1;
         for (int i = 0; i < BL_MAX_RACKS; i++)
             snprintf(s->racks[i].label, sizeof s->racks[i].label, "RACK-%02d", i);
         atomic_thread_fence(memory_order_release);

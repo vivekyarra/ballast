@@ -37,6 +37,7 @@ static bl_shm_t *S;
 #define OSC_ALARM_MW      6.0     /* dominant mode amplitude that raises the alarm */
 #define OSC_CLEAR_MW      3.0
 #define OSC_BAND_MAX_HZ   5.0
+#define OSC_MIN_BIN       1       /* alarm search starts at 0.2 Hz (bin 1) */
 #define FILLER_ACTIVE     0.55    /* power floor during idle phase when damping */
 #define STAGGER_FRAC      0.6     /* fraction of the step period used to spread racks */
 #define STEP_PERIOD_MS    1250.0  /* must match ops fleet period */
@@ -46,6 +47,12 @@ static bl_shm_t *S;
 #define RT_STAGGER_DT_S   0.05    /* if the sag outlasts the envelope: one rack per 50 ms */
 #define RT_RETURN_DT_S    0.25    /* recovery: one rack back per 250 ms */
 #define RT_RETURN_WAIT_S  1.0
+/* fast frequency response: proportional (droop) storage output outside a dead band, full
+   FFR_MAX_MW at FFR_FULL_HZ from nominal. Storage only: the power floor is what damps the
+   training oscillation, so it is kept, and FFR_MAX_MW leaves storage headroom for damping. */
+#define FFR_DEADBAND_HZ   0.03
+#define FFR_FULL_HZ       0.50
+#define FFR_MAX_MW        30.0
 
 
 /* ------------------------------------------------------------------ command server */
@@ -63,6 +70,9 @@ static int validate_and_apply(const bl_ctlmsg_t *m)
         break;
     case BL_CMD_INJECT_FREQ:
         if (!(m->a >= -1.0f && m->a <= 1.0f && m->b >= 10.0f && m->b <= 20000.0f)) return EINVAL;
+        break;
+    case BL_CMD_REPLAY:
+        if (m->a > 0.5f && !(S->replay_n >= 2 && S->replay_n <= BL_REPLAY_MAX && S->replay_dt_s > 0)) return EINVAL;
         break;
     default:
         return EINVAL;
@@ -138,10 +148,19 @@ static void *slow_thread(void *arg)
         uint64_t ph = atomic_load_explicit(&S->p_head, memory_order_acquire);
         if (ph < n) continue;
         for (size_t i = 0; i < n; i++) win[i] = S->p_ring[(ph - n + i) % BL_PWR_RING];
+        {   /* remove the linear trend: a load ramp or step (a fault, a frequency response) is not
+               an oscillation, but without this it leaks into the lowest bins */
+            double sx = 0, sy = 0, sxx = 0, sxy = 0;
+            for (size_t i = 0; i < n; i++) { double x = (double)i; sx += x; sy += win[i]; sxx += x * x; sxy += x * win[i]; }
+            double den = (double)n * sxx - sx * sx, b = den != 0 ? ((double)n * sxy - sx * sy) / den : 0, a = (sy - b * sx) / (double)n;
+            for (size_t i = 0; i < n; i++) win[i] = (float)(win[i] - (a + b * (double)i));
+        }
         bl_spec_bank(win, n, (double)BL_PWR_FS_HZ, 0.1, 0.1, 200, amp);
         int nb = (int)(OSC_BAND_MAX_HZ / 0.1);
         double fpk = 0, apk = 0;
-        bl_spec_peak(amp, nb, 0.1, 0.1, &fpk, &apk);
+        /* alarm search from 0.2 Hz: a 20 s window holds only two cycles of 0.1 Hz and cannot tell
+           such a mode from a load step (the display still shows the 0.1 Hz bin) */
+        bl_spec_peak(amp + OSC_MIN_BIN, nb - OSC_MIN_BIN, 0.1 + 0.1 * OSC_MIN_BIN, 0.1, &fpk, &apk);
         memcpy(S->spectrum, amp, sizeof amp);
         S->osc_hz = (float)fpk;
         S->osc_amp_mw = (float)apk;
@@ -277,13 +296,24 @@ int main(void)
                 }
                 break;
             }
+            /* ---- 4. fast frequency response (under-frequency: discharge; over-frequency: charge) ---- */
+            {
+                double dev = BL_F_NOM_HZ - (double)sm->f_hz, x = 0.0;   /* + when frequency is low */
+                if (dev > FFR_DEADBAND_HZ) x = (dev - FFR_DEADBAND_HZ) / (FFR_FULL_HZ - FFR_DEADBAND_HZ);
+                else if (dev < -FFR_DEADBAND_HZ) x = (dev + FFR_DEADBAND_HZ) / (FFR_FULL_HZ - FFR_DEADBAND_HZ);
+                if (x > 1.0) x = 1.0;
+                if (x < -1.0) x = -1.0;
+                double ffr = x * FFR_MAX_MW;
+                ess += ffr;
+                S->ffr_mw = (float)ffr;
+            }
             if (ess > BL_ESS_MAX_MW) ess = BL_ESS_MAX_MW;
             if (ess < -BL_ESS_MAX_MW) ess = -BL_ESS_MAX_MW;
             S->ess_cmd_mw = (float)ess;
         } else {
             p_lp = -1.0; filler = 0.0; stagger = 0.0;
             rt = BL_RT_NORMAL;
-            S->ess_cmd_mw = 0.0f;
+            S->ess_cmd_mw = 0.0f; S->ffr_mw = 0.0f;
         }
         atomic_store(&S->rt_state, (uint32_t)rt);
 

@@ -56,6 +56,7 @@ if [ "$SLM" = 1 ]; then
   <SLM:component name="ballast-plant">
     <SLM:depend>root-fs</SLM:depend>
     <SLM:command>$B/ballast-plant</SLM:command>
+    SLMTYPE_P(ballast_plant_t)
     <SLM:stdout iomode="a">/tmp/ballast-plant.log</SLM:stdout>
     <SLM:stderr iomode="a">/tmp/ballast-plant.log</SLM:stderr>
     <SLM:waitfor wait="pathname">/dev/shmem/ballast</SLM:waitfor>
@@ -64,6 +65,7 @@ if [ "$SLM" = 1 ]; then
   <SLM:component name="ballast-rec">
     <SLM:depend>ballast-plant</SLM:depend>
     <SLM:command>$B/ballast-rec</SLM:command>
+    SLMTYPE_P(ballast_rec_t)
     <SLM:envvar>BALLAST_EVENTS=/data/ballast/events</SLM:envvar>
     <SLM:stdout iomode="a">/tmp/ballast-rec.log</SLM:stdout>
     <SLM:stderr iomode="a">/tmp/ballast-rec.log</SLM:stderr>
@@ -72,6 +74,7 @@ if [ "$SLM" = 1 ]; then
   <SLM:component name="ballast-ctl">
     <SLM:depend>ballast-plant</SLM:depend>
     <SLM:command>$B/ballast-ctl</SLM:command>
+    SLMTYPE_P(ballast_ctl_t)
     <SLM:envvar>BALLAST_TICK=$TICK</SLM:envvar>
     <SLM:stdout iomode="a">/tmp/ballast-ctl.log</SLM:stdout>
     <SLM:stderr iomode="a">/tmp/ballast-ctl.log</SLM:stderr>
@@ -81,6 +84,7 @@ if [ "$SLM" = 1 ]; then
   <SLM:component name="ballast-dev">
     <SLM:depend>ballast-ctl</SLM:depend>
     <SLM:command>$B/ballast-dev</SLM:command>
+    SLMTYPE_P(ballast_dev_t)
     <SLM:envvar>BALLAST_EVENTS=/data/ballast/events</SLM:envvar>
     <SLM:stdout iomode="a">/tmp/ballast-dev.log</SLM:stdout>
     <SLM:stderr iomode="a">/tmp/ballast-dev.log</SLM:stderr>
@@ -91,6 +95,7 @@ if [ "$SLM" = 1 ]; then
     <SLM:depend>ballast-ctl</SLM:depend>
     <SLM:depend>io-sock</SLM:depend>
     <SLM:command>$B/ballast-ops</SLM:command>
+    SLMTYPE_P(ballast_ops_t)
     <SLM:args>-p 8080 -w /system/opt/ballast/web -s 5</SLM:args>
     <SLM:envvar>BALLAST_EVENTS=/data/ballast/events</SLM:envvar>
     <SLM:stdout iomode="a">/tmp/ballast-ops.log</SLM:stdout>
@@ -101,6 +106,7 @@ if [ "$SLM" = 1 ]; then
     <SLM:depend>ballast-plant</SLM:depend>
     <SLM:depend>io-sock</SLM:depend>
     <SLM:command>$B/ballast-pmu</SLM:command>
+    SLMTYPE_P(ballast_pmu_t)
     <SLM:args>-p 4712 -r 30</SLM:args>
     <SLM:stdout iomode="a">/tmp/ballast-pmu.log</SLM:stdout>
     <SLM:stderr iomode="a">/tmp/ballast-pmu.log</SLM:stderr>
@@ -118,6 +124,18 @@ EOF
   SLM_OPT=--slm=no
 fi
 
+# ---- security policy (QNX secpol) ----
+# Each Ballast process runs as its own security type (SLMTYPE_P above, active only with secpol).
+#   BALLAST_SECPOL=no      no policy (default)
+#   BALLAST_SECPOL=open    policy generation: secpolgenerate records what each type uses
+#                          (read it with: cat /dev/secpolgenerate/policy)
+#   BALLAST_SECPOL=secure  enforce target/qnx/ballast.secpol; anything it does not allow is refused
+SECPOL="${BALLAST_SECPOL:-no}"
+POLICY="${BALLAST_POLICY:-$REPO/target/qnx/ballast.secpol}"
+SECPOL_OPT=(--secpol="$SECPOL" --policy=none)
+if [ "$SECPOL" != no ] && [ -f "$POLICY" ]; then SECPOL_OPT=(--secpol="$SECPOL" --policy="$POLICY"); fi
+[ "$SECPOL" = secure ] && [ ! -f "$POLICY" ] && { echo "BALLAST_SECPOL=secure needs $POLICY"; exit 1; }
+
 # mkqnximage's boot script waits only ~5 s for the disk (/dev/hd0). Under KVM nested in WSL2 the
 # IDE driver needs longer, so use a private copy of the tool with a 60 s wait. mkqnximage prefers a
 # 'tool_dir' next to its own script, so the SDP install itself is left untouched.
@@ -126,12 +144,14 @@ if [ ! -x "$TOOLS/mkqnximage" ]; then
   rm -rf "$TOOLS"; mkdir -p "$TOOLS"
   cp "$SDP/host/common/bin/mkqnximage" "$TOOLS/"
   cp -r "$SDP/host/common/mkqnximage" "$TOOLS/tool_dir"
-  sed -i 's|^waitfor /dev/hd0$|waitfor /dev/hd0 60|' "$TOOLS/tool_dir/inputs/startup.sh"
 fi
+# idempotent: also covers the secpolgenerate start-up path (opt_secpol), which mounts the disk early
+sed -i 's|^waitfor /dev/hd0$|waitfor /dev/hd0 60|' "$TOOLS/tool_dir/inputs/startup.sh" "$TOOLS/tool_dir/opt_scripts/opt_secpol"
 
 echo "== Building QNX image in $VM"
 "$TOOLS/mkqnximage" --type=qemu --arch=x86_64 --cpu=4 --ram=1G --hostname=ballast \
-           --ssh-ident="$HOME/.ssh/id_ed25519.pub" $SLM_OPT --noprompt --force --build
+           --ssh-ident="$HOME/.ssh/id_ed25519.pub" $SLM_OPT "${SECPOL_OPT[@]}" --noprompt --force --build
+echo "== Security policy: $SECPOL$( [ "$SECPOL" != no ] && [ -f "$POLICY" ] && echo " ($POLICY)")"
 
 [ "$1" = run ] || [ "$1" = runbg ] || { echo "Image ready: $VM/output"; exit 0; }
 
