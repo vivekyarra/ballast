@@ -137,12 +137,24 @@ int bl_tick_start(bl_tick_t *t, double period_s, int pulse_prio)
     memset(t, 0, sizeof *t);
     t->dt = period_s;
     t->t0 = mono_now() + period_s;
+    /* Default on QNX: timer -> SIGEV_PULSE -> MsgReceivePulse. BALLAST_TICK=sleep selects
+       absolute clock_nanosleep instead. A thread that receives a pulse runs at the pulse's
+       priority, so the pulse carries the caller's own priority (pulse_prio <= 0) and the
+       channel is fixed-priority: receiving the tick must never lower the control loop. */
     const char *mode = getenv("BALLAST_TICK");
-    if (mode && !strcmp(mode, "pulse") && pulse_prio <= 0) pulse_prio = 30;
-    if (mode && !strcmp(mode, "sleep")) pulse_prio = 0;
+    int want_pulse = !(mode && !strcmp(mode, "sleep"));
 #ifdef __QNX__
-    if (pulse_prio <= 0) return 0;
+    if (!want_pulse) return 0;
+    if (pulse_prio <= 0) {
+        struct sched_param sp; int pol;
+        pulse_prio = (pthread_getschedparam(pthread_self(), &pol, &sp) == 0 && sp.sched_priority > 0)
+                     ? sp.sched_priority : 10;
+    }
+#ifdef _NTO_CHF_FIXED_PRIORITY
+    t->chid = ChannelCreate(_NTO_CHF_PRIVATE | _NTO_CHF_FIXED_PRIORITY);
+#else
     t->chid = ChannelCreate(_NTO_CHF_PRIVATE);
+#endif
     t->coid = (t->chid == -1) ? -1 : ConnectAttach(0, 0, t->chid, _NTO_SIDE_CHANNEL, 0);
     if (t->coid != -1) {
         struct sigevent ev;
@@ -163,7 +175,7 @@ int bl_tick_start(bl_tick_t *t, double period_s, int pulse_prio)
     }
     fprintf(stderr, "bl_tick: pulse timer unavailable, falling back to clock_nanosleep\n");
 #else
-    (void)pulse_prio;
+    (void)pulse_prio; (void)want_pulse;
 #endif
     return 0;
 }

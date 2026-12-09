@@ -38,7 +38,7 @@ t1=$(echo "$b" | awk '/^ctl_ticks/{print $2}'); m1=$(echo "$b" | awk '/^ctl_tick
 l0=$(echo "$a" | awk '/^samples/{print $4}'); l1=$(echo "$b" | awk '/^samples/{print $4}')
 echo "   control ticks on time: $(ontime $t0 $m0 $t1 $m1)%   samples lost: $((l1-l0))"
 echo "   escalation attempt: $(curl -s -m 5 localhost:8080/api/status | python3 -c 'import json,sys; print(json.load(sys.stdin).get("escalation"))')"
-q "grep -h escalation /tmp/ballast/ops.log | tail -1"
+q "grep -h escalation /tmp/ballast-ops.log /tmp/ballast/ops.log 2>/dev/null | tail -1"
 ws '{"t":"stress","on":false}'
 
 echo "== kill ballast-ops"
@@ -47,7 +47,7 @@ q "slay ballast-ops"; sleep 4
 s1=$(snap | awk '/^samples/{print $2}')
 echo "   samples kept advancing: $s0 -> $s1"
 echo "   gateway back: $(curl -s -m 5 -o /dev/null -w '%{http_code}' localhost:8080/api/status)"
-q "tail -2 /tmp/ballast/respawn.log"
+q "grep -h -i \"ballast-ops\" /tmp/ballast/respawn.log 2>/dev/null | tail -2; slog2info 2>/dev/null | grep -i \"ballast-ops\" | tail -2"
 
 echo "== non-root write to /dev/ballast/mode"
 q "ls -l /dev/ballast/mode; on -u 99:99 sh -c 'echo ACTIVE > /dev/ballast/mode' 2>&1 && echo WRITE-ALLOWED || echo refused-as-expected"

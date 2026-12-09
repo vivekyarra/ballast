@@ -45,8 +45,11 @@
       left.appendChild(el('div', 'cert-kick', 'BALLAST · COMMISSIONING CERTIFICATE'));
       left.appendChild(el('h1', 'cert-title', 'Grid-interface commissioning: ' + (doc.verdict || '--')));
       const res = doc.results || [];
-      const nPass = res.filter(function (r) { return r.pass; }).length;
-      left.appendChild(el('div', 'cert-ts', BL.commission.fmtTs(doc.ts) + '  ·  ' + nPass + ' of ' + res.length + ' checks passed'));
+      const nPass = res.filter(function (r) { return r.pass === true; }).length;
+      const nApp = res.filter(function (r) { return !r.na; }).length;
+      left.appendChild(el('div', 'cert-ts', BL.commission.fmtTs(doc.ts) + '  ·  ' + nPass + ' of ' + nApp + ' checks passed' +
+        (nApp < res.length ? '  ·  ' + (res.length - nApp) + ' N/A' : '')));
+      if (doc.scope) left.appendChild(el('div', 'cert-ts', doc.scope));
       head.appendChild(left);
       head.appendChild(el('div', 'cert-verdict', doc.verdict || '--'));
       root.appendChild(head);
@@ -57,8 +60,8 @@
       const th = el('thead'); th.appendChild(hr); tbl.appendChild(th);
       const tb = el('tbody');
       res.forEach(function (r) {
-        const tr = el('tr', r.pass ? 'ok' : 'no');
-        tr.appendChild(el('td', 'mark', r.pass ? '✓' : '✗'));
+        const tr = el('tr', r.na ? 'na' : r.pass ? 'ok' : 'no');
+        tr.appendChild(el('td', 'mark', r.na ? '–' : r.pass ? '✓' : '✗'));
         tr.appendChild(el('td', 'cid', r.id));
         tr.appendChild(el('td', 'cname', r.name));
         tr.appendChild(el('td', 'clim', r.limit));

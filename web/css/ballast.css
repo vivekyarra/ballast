@@ -299,6 +299,7 @@ body.commissioning .tile .lbl { font-size: 20px; } body.commissioning .tile .pw 
 .cert-table .mark { width: 66px; font-size: 40px; font-weight: 900; text-align: center; }
 .cert-table tr.ok .mark { color: var(--green); } .cert-table tr.no .mark { color: var(--red); }
 .cert-table tr.no { background: rgba(255,77,94,.08); }
+.cert-table tr.na { opacity: .55; } .cert-table tr.na .mark { color: var(--dim, #8a94a6); }
 .cert-table .cid { width: 70px; font-family: var(--mono); color: var(--dim); font-weight: 700; }
 .cert-table .cname { font-weight: 700; }
 .cert-table .clim, .cert-table .cmeas { font-family: var(--mono); font-size: 24px; }

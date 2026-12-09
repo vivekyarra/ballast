@@ -39,11 +39,15 @@ jobs:
           grep -q "lost=0" /tmp/scenario.txt
           grep -q "racks dropped to backup: 0" /tmp/scenario.txt
 
-      - name: Automated commissioning test (C1-C4 required on CI; C5/C6 need QNX + root)
+      - name: Automated commissioning test (C5/C6 are QNX-only and reported N/A here)
         run: |
           bash host/run_native.sh 8080 5
-          python3 tests/e2e/commission.py 127.0.0.1 8080 --require=C1,C2,C3,C4 | tee /tmp/commission.txt
+          python3 tests/e2e/commission.py 127.0.0.1 8080 | tee /tmp/commission.txt
           bash host/run_native.sh stop
+          grep -q "C5  N/A" /tmp/commission.txt
+
+      - name: Plant and recorder restart keep shared state (no wipe, no lost samples)
+        run: bash tests/e2e/plant_restart.sh 8080
 
       - name: Upload logs and COMTRADE events
         if: always()
