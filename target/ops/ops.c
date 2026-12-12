@@ -919,7 +919,8 @@ static void fleet_tick(void)
             if (!atomic_load(&r->online)) continue;
             r->step_n = step_n;
             sim_jit[i] = (double)(rand() % 20);
-            if (r->src == BL_SRC_PHONE && g_rack_conn[i]) {
+            /* connected racks (phones and real GPUs) get the step and their actuation */
+            if ((r->src == BL_SRC_PHONE || r->src == BL_SRC_GPU) && g_rack_conn[i]) {
                 bl_jw_t w; bl_jw_init(&w); bl_jw_obj_begin(&w);
                 bl_jw_key_str(&w, "t", "step"); bl_jw_key_num(&w, "n", step_n);
                 bl_jw_key_num(&w, "start_in_ms", 40);
