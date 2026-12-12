@@ -136,3 +136,45 @@ class BridgeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class PowerSourceTests(unittest.TestCase):
+    """NvmlPower prefers the instantaneous power field and falls back to the ~1 s average."""
+
+    def fake_nvml(self, instant_ok):
+        import types
+        m = types.ModuleType("pynvml")
+        class V:  # c_nvmlFieldValue_t stand-in
+            def __init__(self, ret, mw):
+                self.nvmlReturn = ret
+                self.value = types.SimpleNamespace(uiVal=mw, ulVal=0, ullVal=0, dVal=0.0)
+        m.nvmlInit = lambda: None
+        m.nvmlShutdown = lambda: None
+        m.nvmlDeviceGetHandleByIndex = lambda i: "h"
+        m.nvmlDeviceGetName = lambda h: b"Fake RTX"
+        m.nvmlDeviceGetEnforcedPowerLimit = lambda h: 60000
+        m.nvmlDeviceGetPowerUsage = lambda h: 40000                     # averaged: 40 W
+        m.nvmlDeviceGetFieldValues = (lambda h, ids: [V(0, 55500)]) if instant_ok else \
+                                     (lambda h, ids: [V(2, 0)])          # NVML_ERROR_INVALID_ARGUMENT
+        return m
+
+    def load(self, instant_ok):
+        import importlib.util
+        sys.modules["pynvml"] = self.fake_nvml(instant_ok)
+        try:
+            spec = importlib.util.spec_from_file_location("gpu_bridge_t", BRIDGE)
+            gb = importlib.util.module_from_spec(spec); spec.loader.exec_module(gb)
+            return gb.NvmlPower(0)
+        finally:
+            del sys.modules["pynvml"]
+
+    def test_prefers_instant(self):
+        p = self.load(True)
+        self.assertEqual(p.kind, "pynvml-instant")
+        self.assertAlmostEqual(p.read(), 55.5)
+        self.assertAlmostEqual(p.rated_w, 60.0)
+
+    def test_falls_back_to_average(self):
+        p = self.load(False)
+        self.assertEqual(p.kind, "pynvml")
+        self.assertAlmostEqual(p.read(), 40.0)
