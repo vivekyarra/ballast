@@ -317,7 +317,7 @@ int main(void)
         }
         atomic_store(&S->rt_state, (uint32_t)rt);
 
-        /* ---- rack actuation (ops forwards to phones / simulated racks) ---- */
+        /* ---- rack actuation (ops forwards to phones, GPUs and virtual racks) ---- */
         uint32_t k = 0;
         for (uint32_t i = 0; i < nr; i++) {
             bl_rack_t *r = &S->racks[i];

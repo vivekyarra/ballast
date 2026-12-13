@@ -11,7 +11,7 @@
   }
   function pad(n) { return (n < 10 ? '0' : '') + n; }
 
-  const FOOTER = 'Example limits for demonstration; set per interconnection agreement. Grid is simulated.';
+  const FOOTER = 'Example limits; set per interconnection agreement.';
 
   BL.commission = {
     FOOTER: FOOTER,

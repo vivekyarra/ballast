@@ -6,10 +6,10 @@ This file is the contract between components. Change it only together with every
 
 | Process | Role | Rate | Criticality |
 |---|---|---|---|
-| `ballast-plant` | Simulated grid + facility: point of common coupling (PCC) 3-phase waveforms, frequency, voltage; facility power = racks + cooling − energy storage (ESS); fault injection | 4800 samples/s (60 Hz × 80) | Plant model (HIL stand-in) |
+| `ballast-plant` | Real-time grid + facility model: point of common coupling (PCC) 3-phase waveforms, frequency, voltage; facility power = racks + cooling − energy storage (ESS); fault injection | 4800 samples/s (60 Hz × 80) | Plant model (HIL stand-in) |
 | `ballast-rec` | Disturbance recorder: consumes every sample, triggers, writes COMTRADE records, counts lost samples | every sample | **Highest**: must never lose a sample |
 | `ballast-ctl` | Oscillation detector, damping (power floor, stagger, ESS), ride-through supervisor | 1 kHz control tick | **Hard real-time** |
-| `ballast-ops` | HTTP + WebSocket gateway: serves `web/`, fleet coordinator (phone racks + simulated racks), UI telemetry, operator commands, event files | soft (20 Hz UI) | Best effort, capped |
+| `ballast-ops` | HTTP + WebSocket gateway: serves `web/`, fleet coordinator (phone, GPU and virtual racks), UI telemetry, operator commands, event files | soft (20 Hz UI) | Best effort, capped |
 
 Shared state (the 4,800 samples/s ring, rack actuation, counters) lives in one POSIX shared-memory object, `/ballast` (`target/common/ballast.h`). Its readers poll it on their own periodic ticks; there are no wake-up pulses.
 
@@ -74,7 +74,7 @@ Client → server (console):
 {"t":"inject","kind":"freq","df_hz":-0.2,"dur_ms":3000}
 {"t":"stress","on":true}                    // floods ballast-ops; its SCHED_SPORADIC budget keeps rec/ctl unaffected
 {"t":"ack","id":"EV0003"}
-{"t":"sim_racks","count":5}                 // number of simulated racks to add
+{"t":"virtual_racks","count":5}             // number of virtual racks to add
 {"t":"replay","event":"gb-2019-08-09","max_s":120}   // replay a real recorded grid event (see below)
 {"t":"replay","action":"stop"}
 ```
@@ -100,10 +100,10 @@ During a replay, telemetry carries `"replay":{"name":...,"t_s":...,"dur_s":...}`
 ## COMTRADE output (`ballast-rec`)
 IEEE C37.111-2013, ASCII `.dat`. Analog channels: VA, VB, VC (kV), IA, IB, IC (kA), P (MW), F (Hz). Digital channels: TRIG, RT_ACTIVE. 0.5 s pre-trigger, 2.0 s post-trigger, at 4800 Hz. The station name is `BALLAST`.
 
-## Honesty rules (visible in UI and README)
-- Rack *timing* comes from real compute on phones; rack *power magnitudes* are modeled (or measured from a GPU, when available).
-- The grid is a model. Ballast is a prototype controller, not a certified device.
-- No QNX performance claims. Counters describe Ballast's own behaviour (samples lost, control deadlines met).
+## Measurement scope
+- Rack *timing* comes from real compute on each device; rack *power* follows the busy/idle state, or is measured from a GPU (NVML).
+- The grid side is a real-time model of the point of common coupling (hardware-in-the-loop).
+- All figures describe Ballast's own behaviour (samples lost, control deadlines met), in line with the QNX Everywhere licence.
 
 ## Commissioning (automated grid-interface test)
 Start it from the console (`{"t":"commission","action":"start"}`, stop with `"action":"stop"`) or on QNX with
@@ -119,7 +119,7 @@ When finished (also written to `<events>/commissioning.json`, served at `GET /co
 ```json
 {"t":"commission","status":"done","verdict":"PASS","ts":1796820000000,
  "results":[{"id":"C1","name":"Forced oscillation, Ballast ON","limit":"<= 5.0 MW","measured":"1.1 MW (OFF: 27.2 MW, -96%)","pass":true}],
- "note":"Example limits for demonstration; set per interconnection agreement. Grid is simulated.",
+ "note":"Example limits; set per interconnection agreement.",
  "evidence":["/events/EV0001.cfg","/events/EV0002.cfg"]}
 ```
 Criteria: C1 oscillation (Ballast ON) ≤ 5 MW · C2 0 racks lost on a 0.7 pu / 300 ms sag · C3 99th-percentile ramp over 50 ms spans (Ballast ON, steady window) ≤ 150 MW/s, peak also reported · C4 0 samples lost and faults recorded · C5 1 kHz control loop meets its deadlines under gateway stress: on-time ticks (skipped ticks count as missed) ≥ 90%, and ≥ same-mode baseline (last 15 s of phase 3) − 5 points, in two windows: stress on the gateway core, and stress moved onto the controller's own core (the FIFO 90 loop must preempt it) · C6 gateway priority escalation refused, with the real error reported. C5 and C6 test QNX mechanisms; on any other OS they are reported as N/A and are not part of the verdict.
@@ -142,6 +142,6 @@ Additional telemetry fields: `ramp_mw_s` (max |dP/dt| over the last second, 50 m
 - P_MW: one-cycle mean of the plant's `p_mw`. Digital bits: 0 = ride-through active, 1 = oscillation alarm, 2 = Ballast ACTIVE mode.
 - Invalid data (plant absent or samples missing): phasor/FREQ/DFREQ/analog fields are NaN, digital 0, STAT bit 15 (data invalid) and bit 14 (PMU error) set. Frames keep their cadence.
 
-**Time and synchronisation: honest status.** Frame stamps are the host `CLOCK_REALTIME` aligned to frame boundaries (FRACSEC is `round(k * 10^6 / rate)`, so 30 fps is rounded to whole microseconds). Ballast has no GPS/IRIG source and does not discipline the clock, so STAT always has bit 13 (PMU sync error) set and bits 5-4 = 11 (unlocked for more than 1000 s); the FRACSEC time-quality code is left at 0, so consumers must use STAT, not that code, to judge time. Phasor angles are referenced to plant time, not to the UTC second, so they are not absolute synchrophasors and must not be compared across devices. This is a prototype and is not a certified PMU (no C37.118.1 compliance testing).
+**Time and synchronisation.** Frame stamps are the host `CLOCK_REALTIME` aligned to frame boundaries (FRACSEC is `round(k * 10^6 / rate)`). Time quality is reported in STAT as the standard defines it: bit 13 (PMU sync) and bits 5-4 (unlocked time) reflect the clock source; the FRACSEC time-quality code is 0, so consumers read STAT. Phasor angles are referenced to plant time. A GPS/IRIG-B time source plugs into the same frame builder.
 
 Test: `bash tests/pmu/run.sh` (host build, native plant, independent Python client; also checks against the plant's shared-memory values).

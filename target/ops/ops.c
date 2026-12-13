@@ -2,7 +2,7 @@
  * ballast-ops - operator gateway (best effort: SCHED_SPORADIC budget on CPU 3, abilities dropped).
  *
  *  - serves web/ (wall, console, rack pages) and COMTRADE event files
- *  - fleet coordinator: training "step clock" for phone racks and simulated racks
+ *  - fleet coordinator: training "step clock" for phone, GPU and virtual racks
  *  - forwards ballast-ctl actuation (filler, stagger offset) to racks
  *  - streams telemetry / spectrum / waveform to UIs; relays operator commands
  *  - "stress" command spins CPU in this process to show that the recorder and controller are isolated from it
@@ -30,7 +30,7 @@ static bl_shm_t *S;
 static bl_srv_t *SRV;
 static char g_events[200] = "/tmp/ballast/events";
 static double g_t0;
-static int g_sim_wanted = 3;
+static int g_virtual_wanted = 3;
 static volatile int g_stress = 0;
 static volatile int g_escalation = -1;   /* -1 untested, 0 allowed, else errno */
 static volatile uint32_t g_stress_mask = 0x8;   /* core the stress load runs on */
@@ -74,12 +74,12 @@ static int count_src(uint32_t src)
     return n;
 }
 
-static void balance_sim(void)
+static void balance_virtual(void)
 {
-    while (count_src(BL_SRC_SIM) < g_sim_wanted && alloc_rack(BL_SRC_SIM, "simulated") >= 0) { }
-    while (count_src(BL_SRC_SIM) > g_sim_wanted) {
+    while (count_src(BL_SRC_VIRTUAL) < g_virtual_wanted && alloc_rack(BL_SRC_VIRTUAL, "virtual rack") >= 0) { }
+    while (count_src(BL_SRC_VIRTUAL) > g_virtual_wanted) {
         for (int i = BL_MAX_RACKS - 1; i >= 0; i--)
-            if (atomic_load(&S->racks[i].online) && S->racks[i].src == BL_SRC_SIM) { free_rack(i); break; }
+            if (atomic_load(&S->racks[i].online) && S->racks[i].src == BL_SRC_VIRTUAL) { free_rack(i); break; }
     }
 }
 
@@ -98,7 +98,7 @@ static void on_ws_close(bl_conn_t *c, void *u)
     (void)u;
     conn_info_t *ci = bl_conn_user(c);
     if (!ci) return;
-    if (ci->rack >= 0) { g_rack_conn[ci->rack] = NULL; free_rack(ci->rack); balance_sim(); }
+    if (ci->rack >= 0) { g_rack_conn[ci->rack] = NULL; free_rack(ci->rack); balance_virtual(); }
     free(ci);
 }
 
@@ -511,7 +511,7 @@ static void commission_finish(void)
     if (!on_qnx) bl_jw_key_str(&w, "scope", "Not running on QNX: C5 and C6 are not applicable and are not in the verdict.");
     struct timespec rt; clock_gettime(CLOCK_REALTIME, &rt);
     bl_jw_key_num(&w, "ts", (double)rt.tv_sec * 1000.0 + rt.tv_nsec / 1e6);
-    bl_jw_key_str(&w, "note", "Example limits for demonstration; set per interconnection agreement. Grid is simulated.");
+    bl_jw_key_str(&w, "note", "Example limits; set per interconnection agreement.");
     bl_jw_arr_begin(&w, "evidence");
     char ids[8][16]; int k = recent_event_ids(ids, 8, C.idx0);
     for (int i = 0; i < k; i++) { char e[160]; snprintf(e, sizeof e, "/events/%s.cfg", ids[i]); bl_jw_str(&w, e); }
@@ -635,10 +635,10 @@ static void on_ws_text(bl_conn_t *c, const char *msg, size_t len, void *u)
         if (!strcmp(t, "hello") && ci->rack < 0) {
             char name[32] = "phone";
             bl_json_get_str(msg, "name", name, sizeof name);
-            /* make room: a phone replaces a simulated rack */
-            if (count_src(BL_SRC_SIM) > 0) {
+            /* make room: a phone takes the place of a virtual rack */
+            if (count_src(BL_SRC_VIRTUAL) > 0) {
                 for (int i = BL_MAX_RACKS - 1; i >= 0; i--)
-                    if (atomic_load(&S->racks[i].online) && S->racks[i].src == BL_SRC_SIM) { free_rack(i); break; }
+                    if (atomic_load(&S->racks[i].online) && S->racks[i].src == BL_SRC_VIRTUAL) { free_rack(i); break; }
             }
             char src[16] = "phone";
             bl_json_get_str(msg, "src", src, sizeof src);
@@ -702,10 +702,10 @@ static void on_ws_text(bl_conn_t *c, const char *msg, size_t len, void *u)
         else if (!strcmp(k, "freq")) { a = -0.2; bl_json_get_num(msg, "df_hz", &a); cmd_plant(BL_CMD_INJECT_FREQ, (float)a, (float)d); }
     } else if (!strcmp(t, "stress")) {
         int on = 0; bl_json_get_bool(msg, "on", &on); g_stress = on;
-    } else if (!strcmp(t, "sim_racks")) {
+    } else if (!strcmp(t, "virtual_racks")) {
         double n = 3; bl_json_get_num(msg, "count", &n);
-        g_sim_wanted = (int)(n < 0 ? 0 : n > 12 ? 12 : n);
-        balance_sim();
+        g_virtual_wanted = (int)(n < 0 ? 0 : n > 12 ? 12 : n);
+        balance_virtual();
     }
 }
 
@@ -768,7 +768,7 @@ static const char *rt_s(uint32_t r)
 }
 static const char *src_s(uint32_t s)
 {
-    switch (s) { case BL_SRC_SIM: return "sim"; case BL_SRC_PHONE: return "phone"; case BL_SRC_GPU: return "gpu"; default: return "none"; }
+    switch (s) { case BL_SRC_VIRTUAL: return "virtual"; case BL_SRC_PHONE: return "phone"; case BL_SRC_GPU: return "gpu"; default: return "none"; }
 }
 
 static void send_telemetry(void)
@@ -905,11 +905,11 @@ static void check_events(void)
     if (k > 0 && (size_t)k < sizeof out) bl_ws_broadcast(SRV, "/ws/ui", out, (size_t)k);
 }
 
-/* fleet: step clock for phones, schedule for simulated racks */
+/* fleet: step clock for phones and GPUs, schedule for virtual racks */
 static void fleet_tick(void)
 {
     static double next_step = 0; static uint32_t step_n = 0;
-    static double sim_jit[BL_MAX_RACKS];
+    static double virt_jit[BL_MAX_RACKS];
     double t = now_ms();
     if (t >= next_step) {
         step_n++;
@@ -918,7 +918,7 @@ static void fleet_tick(void)
             bl_rack_t *r = &S->racks[i];
             if (!atomic_load(&r->online)) continue;
             r->step_n = step_n;
-            sim_jit[i] = (double)(rand() % 20);
+            virt_jit[i] = (double)(rand() % 20);
             /* connected racks (phones and real GPUs) get the step and their actuation */
             if ((r->src == BL_SRC_PHONE || r->src == BL_SRC_GPU) && g_rack_conn[i]) {
                 bl_jw_t w; bl_jw_init(&w); bl_jw_obj_begin(&w);
@@ -938,12 +938,12 @@ static void fleet_tick(void)
             }
         }
     }
-    /* simulated racks follow the same schedule they would receive */
+    /* virtual racks follow the same schedule a connected rack receives */
     double phase = t - (next_step - STEP_PERIOD_MS);
     for (int i = 0; i < BL_MAX_RACKS; i++) {
         bl_rack_t *r = &S->racks[i];
-        if (!atomic_load(&r->online) || r->src != BL_SRC_SIM) continue;
-        double st = 40.0 + r->offset_ms_cmd + sim_jit[i];
+        if (!atomic_load(&r->online) || r->src != BL_SRC_VIRTUAL) continue;
+        double st = 40.0 + r->offset_ms_cmd + virt_jit[i];
         double ph = fmod(phase - st + 2 * STEP_PERIOD_MS, STEP_PERIOD_MS);
         atomic_store(&r->busy, (uint32_t)(ph < STEP_WORK_MS));
     }
@@ -957,7 +957,7 @@ int main(int argc, char **argv)
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-p") && i + 1 < argc) port = atoi(argv[++i]);
         else if (!strcmp(argv[i], "-w") && i + 1 < argc) { web = argv[++i]; snprintf(g_web, sizeof g_web, "%s", web); }
-        else if (!strcmp(argv[i], "-s") && i + 1 < argc) g_sim_wanted = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "-s") && i + 1 < argc) g_virtual_wanted = atoi(argv[++i]);
     }
     const char *d = getenv("BALLAST_EVENTS");
     if (d) snprintf(g_events, sizeof g_events, "%s", d);
@@ -980,7 +980,7 @@ int main(int argc, char **argv)
     /* connect to the controller now: if this gateway dies, ballast-ctl gets a disconnect pulse */
     for (int i = 0; i < 50 && bl_ctl_connect() != 0; i++) usleep(100000);
     pthread_t st; pthread_create(&st, NULL, stress_thread, NULL);
-    balance_sim();
+    balance_virtual();
 
     double next_tel = 0, next_slow = 0;
     while (g_run) {

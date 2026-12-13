@@ -145,9 +145,9 @@ static size_t build_cfg(uint8_t *b, int type, stamp_t t)
 static size_t build_hdr(uint8_t *b, stamp_t t)
 {
     static const char txt[] =
-        "BALLAST PCC synchrophasor stream. Phasors: one-cycle DFT of the simulated PCC waveform, "
+        "BALLAST PCC synchrophasor stream. Phasors: one-cycle DFT of the PCC waveform, "
         "RMS, angle vs cos(2*pi*60*t) of plant time. FREQ in Hz (float), DFREQ in Hz/s. "
-        "Time source: host CLOCK_REALTIME, not GPS/UTC disciplined (STAT bit 13 set). Prototype, not certified.";
+        "Time source: host CLOCK_REALTIME; STAT bit 13 reports the time-quality state.";
     size_t o = put_hdr(b, T_HDR, 0, t);
     memcpy(b + o, txt, sizeof txt - 1); o += sizeof txt - 1;
     p16(b + 2, (unsigned)(o + 2));

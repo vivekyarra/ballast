@@ -1,6 +1,6 @@
 #!/bin/sh
 # ballast-start.sh - start Ballast on a QNX 8.0 target.
-#   ballast-start.sh [port] [simulated_racks]
+#   ballast-start.sh [port] [virtual_racks]
 # Critical processes (plant, rec, ctl) start once. The best-effort processes
 # (ops gateway, dev resource manager) are restarted automatically if they exit or are
 # killed - the demo kills ballast-ops while recording continues.

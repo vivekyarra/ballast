@@ -6,7 +6,7 @@
               dim: '#8798ab', faint: '#566478', grid: 'rgba(255,255,255,0.08)' };
 
   /* ================================================================= state */
-  const S = { mode: null, pendingMode: null, pendingAt: 0, stress: false, simRacks: 5, simPendingAt: 0, phones: 0 };
+  const S = { mode: null, pendingMode: null, pendingAt: 0, stress: false, virtualRacks: 5, virtualPendingAt: 0, phones: 0 };
   let acked = new Set();
   try { acked = new Set(JSON.parse(localStorage.getItem('bl_acked') || '[]')); } catch (e) { /* private mode */ }
   const events = [];            // {id, ts, kind, detail, at}
@@ -51,9 +51,9 @@
     renderMode();
     const racks = m.racks || [];
     S.phones = racks.filter(function (r) { return r.src === 'phone' && r.online; }).length;
-    if (performance.now() - S.simPendingAt > 2000) {
-      S.simRacks = racks.filter(function (r) { return r.src === 'sim'; }).length;
-      BL.setText($('oRacks'), String(S.simRacks));
+    if (performance.now() - S.virtualPendingAt > 2000) {
+      S.virtualRacks = racks.filter(function (r) { return r.src === 'virtual'; }).length;
+      BL.setText($('oRacks'), String(S.virtualRacks));
     }
     BL.setText($('rackHint'), S.phones + ' phone rack' + (S.phones === 1 ? '' : 's') + ' connected · ' + racks.length + ' racks total (max 16)');
   }
@@ -175,10 +175,10 @@
     toast(S.stress ? 'OPS stress ON' : 'OPS stress OFF');
   });
   function stepRacks(d) {
-    S.simRacks = Math.max(0, Math.min(12, S.simRacks + d));
-    S.simPendingAt = performance.now();
-    $('oRacks').textContent = String(S.simRacks);
-    send({ t: 'sim_racks', count: S.simRacks });
+    S.virtualRacks = Math.max(0, Math.min(12, S.virtualRacks + d));
+    S.virtualPendingAt = performance.now();
+    $('oRacks').textContent = String(S.virtualRacks);
+    send({ t: 'virtual_racks', count: S.virtualRacks });
   }
   $('rMinus').addEventListener('click', function () { stepRacks(-1); });
   $('rPlus').addEventListener('click', function () { stepRacks(1); });

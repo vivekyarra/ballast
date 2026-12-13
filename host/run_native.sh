@@ -1,6 +1,6 @@
 #!/bin/bash
 # Run the four Ballast processes natively (Linux/WSL) for development.
-#   host/run_native.sh [port] [sim_racks]      stop with: host/run_native.sh stop
+#   host/run_native.sh [port] [virtual_racks]      stop with: host/run_native.sh stop
 cd "$(dirname "$0")/.."
 BIN=build/host
 if [ "$1" = "stop" ]; then pkill -f "$BIN/ballast-" ; exit 0; fi

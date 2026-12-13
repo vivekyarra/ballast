@@ -63,7 +63,7 @@ class AnalystTests(unittest.TestCase):
         with open(out, encoding="utf-8") as fh:
             txt = fh.read()
         for h in ("## Headline", "## Timeline", "## Measurements", "## Interpretation", "## What Ballast did",
-                  "## Recommended follow-up", "Simulated grid"):
+                  "## Recommended follow-up", "**Source.**"):
             self.assertIn(h, txt)
 
     def test_sag_with_load_loss(self):

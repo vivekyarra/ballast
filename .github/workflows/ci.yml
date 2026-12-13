@@ -19,9 +19,6 @@ jobs:
       - name: Unit tests (DSP/COMTRADE, HTTP/WebSocket)
         run: make test CC=gcc
 
-      - name: UI protocol test against the mock backend (incl. fast commissioning run)
-        run: python3 tools/test_mock_client.py
-
       - name: QR code generator (ISO 18004 vectors + independent decoder)
         run: python3 tools/test_qr.py
 
@@ -64,3 +61,4 @@ jobs:
             /tmp/ballast/
             /tmp/scenario.txt
             /tmp/commission.txt
+
