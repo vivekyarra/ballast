@@ -112,7 +112,7 @@
       const e = rackEls[r.id]; if (!e) return;
       const st = !r.online ? 'offline' : r.on_ups ? 'ups' : r.busy ? 'busy' : r.filler > 0 ? 'filler' : 'idle';
       BL.setClass(e.el, 'tile ' + st);
-      BL.setText(e.src, r.src === 'phone' ? 'PHONE' : r.src === 'gpu' ? 'GPU' : 'SIM');
+      BL.setText(e.src, r.src === 'phone' ? 'PHONE' : r.src === 'gpu' ? 'GPU' : 'VIRTUAL');
       BL.setText(e.lbl, r.label);
       BL.setText(e.st, STATE_TXT[st]);
       BL.setText(e.dev, (r.name || '') +

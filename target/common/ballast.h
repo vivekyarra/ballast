@@ -41,7 +41,7 @@ typedef struct {
     uint8_t  _pad[7];
 } bl_sample_t;
 
-typedef enum { BL_SRC_NONE = 0, BL_SRC_SIM = 1, BL_SRC_PHONE = 2, BL_SRC_GPU = 3 } bl_src_t;
+typedef enum { BL_SRC_NONE = 0, BL_SRC_VIRTUAL = 1, BL_SRC_PHONE = 2, BL_SRC_GPU = 3 } bl_src_t;
 
 typedef struct {
     _Atomic uint32_t online;

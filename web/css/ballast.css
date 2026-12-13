@@ -427,3 +427,12 @@ body.commissioning #pSpec { flex: 1.1; }
 .srow span em.ok { color: #b8ffd8; background: #0d5a33; } .srow span em.bad { color: #fff; background: #7a1a26; }
 .banner.show.replay { border-color: var(--amber); box-shadow: 0 0 40px rgba(255,176,46,.2); } .banner.show.replay.on { border-color: var(--green); } .banner.show.replay.off { border-color: var(--red); }
 body.commissioning .elist .erow:nth-child(n+4) { display: none; }
+
+/* iPad/iOS Safari: rows of a scrolling flex column must not shrink, or they collapse to blank */
+.evlist > * { flex-shrink: 0; }
+/* iPad/iOS Safari: no system button styling, no tap flash; the ACKNOWLEDGE button keeps its
+   own width at the row's right edge and never covers the event text */
+button, .btn { -webkit-appearance: none; appearance: none; -webkit-tap-highlight-color: transparent; }
+.ev { -webkit-tap-highlight-color: transparent; grid-template-columns: 84px 64px minmax(0, 1fr) max-content; }
+.ev > * { min-width: 0; }
+.ev .btn.ack { width: auto; max-width: 100%; justify-self: end; white-space: nowrap; position: static; }

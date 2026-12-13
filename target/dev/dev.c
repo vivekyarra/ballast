@@ -95,7 +95,7 @@ static int render(int which, char *buf, int cap)
             bl_rack_t *r = &S->racks[i];
             if (!atomic_load(&r->online)) continue;
             const char *st = atomic_load(&r->on_ups) ? "BACKUP" : atomic_load(&r->busy) ? "COMPUTE" : "IDLE";
-            const char *src = r->src == BL_SRC_PHONE ? "phone" : r->src == BL_SRC_GPU ? "gpu" : "sim";
+            const char *src = r->src == BL_SRC_PHONE ? "phone" : r->src == BL_SRC_GPU ? "gpu" : "virtual";
             n += snprintf(buf + n, (size_t)(cap - n), "%2u %-8s %-5s %-8s %8.2f %6.2f %9.0f %s\n",
                           i, r->label, src, st, r->p_mw, r->filler_cmd, r->offset_ms_cmd, r->name);
         }

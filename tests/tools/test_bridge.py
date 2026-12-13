@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""gpu_bridge tests: (1) exact protocol against a tiny stdlib WS server, (2) --replay against tools/mock_ops.py."""
+"""gpu_bridge tests: (1) exact protocol against a small stdlib WS server, (2) --replay against the real
+Ballast backend (host/run_native.sh), (3) NVML power-source selection."""
 import base64, hashlib, json, os, socket, struct, subprocess, sys, tempfile, threading, time, unittest
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
 BRIDGE = os.path.join(ROOT, "tools", "gpu_bridge.py")
-MOCK = os.path.join(ROOT, "tools", "mock_ops.py")
+RUN_NATIVE = os.path.join(ROOT, "host", "run_native.sh")
 TRACE = os.path.join(ROOT, "tools", "traces", "sample_training.csv")
 GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
@@ -19,7 +20,7 @@ def free_port():
     return p
 
 
-class FakeOps(threading.Thread):
+class RackServer(threading.Thread):
     """Accepts one /ws/rack connection, records every client message, sends a step and cmd."""
     def __init__(self):
         super().__init__(daemon=True)
@@ -78,7 +79,7 @@ class FakeOps(threading.Thread):
 
 class BridgeTests(unittest.TestCase):
     def test_protocol(self):
-        ops = FakeOps()
+        ops = RackServer()
         ops.start()
         p = subprocess.run([sys.executable, BRIDGE, "--host", "127.0.0.1", "--port", str(ops.port), "--replay", TRACE,
                             "--duration", "3"], capture_output=True, text=True, timeout=30)
@@ -100,16 +101,19 @@ class BridgeTests(unittest.TestCase):
         self.assertAlmostEqual(dur, 300, delta=80)
         print("\nexample messages:", json.dumps([hello, pw[0], busy[0], [m for m in ms if m["t"] == "pong"][0]]))
 
-    def test_replay_against_mock_ops(self):
+    def test_replay_against_ballast(self):
+        if not os.path.exists(os.path.join(ROOT, "build", "host", "ballast-ops")):
+            self.skipTest("build first: make")
         port = free_port()
-        mock = subprocess.Popen([sys.executable, MOCK, "--port", str(port), "--sim-racks", "0"],
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        subprocess.run(["bash", RUN_NATIVE, str(port), "0"], cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
         try:
             t0 = time.time()
-            line = ""
-            while "Ballast mock ops" not in line:
-                line = mock.stdout.readline()
-                self.assertTrue(line and time.time() - t0 < 120, "mock_ops did not start")
+            while True:
+                try:
+                    urllib.request.urlopen("http://127.0.0.1:%d/api/status" % port, timeout=2); break
+                except Exception:
+                    self.assertLess(time.time() - t0, 30, "ballast-ops did not start")
+                    time.sleep(0.3)
             trace = os.path.join(tempfile.mkdtemp(prefix="blbr_"), "out.csv")
             b = subprocess.Popen([sys.executable, BRIDGE, "--host", "127.0.0.1", "--port", str(port), "--replay", TRACE,
                                   "--trace", trace, "--duration", "5"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -127,12 +131,45 @@ class BridgeTests(unittest.TestCase):
             self.assertEqual(rows[0], "time_s,watts,busy,filler")
             self.assertGreater(len(rows), 100)
         finally:
-            mock.terminate()
-            try:
-                mock.wait(5)
-            except subprocess.TimeoutExpired:
-                mock.kill()
+            subprocess.run(["bash", RUN_NATIVE, "stop"], cwd=ROOT)
 
+class PowerSourceTests(unittest.TestCase):
+    """NvmlPower prefers the instantaneous power field and falls back to the ~1 s average."""
 
-if __name__ == "__main__":
-    unittest.main(verbosity=2)
+    def nvml_double(self, instant_ok):
+        import types
+        m = types.ModuleType("pynvml")
+        class V:  # shape of c_nvmlFieldValue_t
+            def __init__(self, ret, mw):
+                self.nvmlReturn = ret
+                self.value = types.SimpleNamespace(uiVal=mw, ulVal=0, ullVal=0, dVal=0.0)
+        m.nvmlInit = lambda: None
+        m.nvmlShutdown = lambda: None
+        m.nvmlDeviceGetHandleByIndex = lambda i: "h"
+        m.nvmlDeviceGetName = lambda h: b"Test RTX"
+        m.nvmlDeviceGetEnforcedPowerLimit = lambda h: 60000
+        m.nvmlDeviceGetPowerUsage = lambda h: 40000                     # averaged: 40 W
+        m.nvmlDeviceGetFieldValues = (lambda h, ids: [V(0, 55500)]) if instant_ok else \
+                                     (lambda h, ids: [V(2, 0)])          # NVML_ERROR_INVALID_ARGUMENT
+        return m
+
+    def load(self, instant_ok):
+        import importlib.util
+        sys.modules["pynvml"] = self.nvml_double(instant_ok)
+        try:
+            spec = importlib.util.spec_from_file_location("gpu_bridge_t", BRIDGE)
+            gb = importlib.util.module_from_spec(spec); spec.loader.exec_module(gb)
+            return gb.NvmlPower(0)
+        finally:
+            del sys.modules["pynvml"]
+
+    def test_prefers_instant(self):
+        p = self.load(True)
+        self.assertEqual(p.kind, "pynvml-instant")
+        self.assertAlmostEqual(p.read(), 55.5)
+        self.assertAlmostEqual(p.rated_w, 60.0)
+
+    def test_falls_back_to_average(self):
+        p = self.load(False)
+        self.assertEqual(p.kind, "pynvml")
+        self.assertAlmostEqual(p.read(), 40.0)

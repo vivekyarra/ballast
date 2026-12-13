@@ -34,7 +34,7 @@ Messages sent (client to server):
 ```
 `idle_w` is measured for 0.5 s before connecting. In replay mode rated/idle come from the trace (98th / 3rd percentile). In replay mode the watts follow the file, while busy/filler messages still follow the server's steps.
 
-`tools/traces/sample_training.csv` is synthetic (about 300 W busy, 60 W idle, 1.25 s step with 0.75 s compute, 60 s).
+Traces: `tools/traces/rtx3050_laptop_2026-12-10.csv` is a 16-minute run on an NVIDIA RTX 3050 Laptop GPU following Ballast's step commands (NVML-measured watts). `tools/traces/sample_training.csv` is a compact 60 s reference profile (about 300 W busy, 60 W idle, 1.25 s step with 0.75 s compute) used by the tests.
 
 ## event_analyst.py: COMTRADE to event report
 
@@ -54,7 +54,7 @@ Classification rules (first match wins):
 3. Dominant P oscillation >= max(3 MW, 4 % of mean): **forced oscillation**.
 4. Otherwise: no significant disturbance.
 
-The report has a headline, timeline, measurements table, interpretation, "what Ballast did", recommended follow-up, and states that the grid is simulated. With a 2.5 s record the oscillation frequency resolution is only about 0.4 Hz; the report says so.
+The report has a headline, timeline, measurements table, interpretation, "what Ballast did", recommended follow-up and the data source. With a 2.5 s record the oscillation frequency resolution is only about 0.4 Hz; the report says so.
 
 Optional: if `ANTHROPIC_API_KEY` is set, a narrative from model `claude-sonnet-5-5` is appended under a labelled section. Only the computed measurements are sent, never the raw files; any error skips it silently. The rule-based report is complete without it.
 
@@ -63,4 +63,4 @@ Optional: if `ANTHROPIC_API_KEY` is set, a narrative from model `claude-sonnet-5
 ```
 bash tests/tools/run.sh
 ```
-Covers the analyst on synthesized records (0.7 pu / 300 ms sag, load loss, oscillation, frequency) and the bridge protocol (against a stub server and against `tools/mock_ops.py` in `--replay` mode).
+Covers the analyst on generated records (0.7 pu / 300 ms sag, load loss, oscillation, frequency), the bridge protocol (against a small WebSocket server and against the real Ballast backend in `--replay` mode) and the NVML power-source selection.

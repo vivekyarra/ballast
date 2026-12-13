@@ -1,8 +1,8 @@
 /*
- * ballast-plant - grid + AI facility model (hardware-in-the-loop stand-in).
+ * ballast-plant - real-time grid + AI facility model (hardware-in-the-loop).
  *
  * Produces 4800 samples/s of 3-phase PCC voltage/current into the shared ring.
- * Facility load = racks (activity from phones / simulated racks) + cooling - ESS.
+ * Facility load = racks (activity from phones, GPUs and virtual racks) + cooling - ESS.
  * Grid: Thevenin voltage drop, plus a lightly damped 0.8 Hz inter-area mode that a
  * synchronized training cadence can excite (forced oscillation), plus injected sags
  * and frequency events.

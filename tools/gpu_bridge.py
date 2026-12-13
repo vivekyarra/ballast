@@ -135,8 +135,14 @@ class WSClient:
 # --------------------------------------------------------------------------
 # Power sources
 # --------------------------------------------------------------------------
+NVML_FI_DEV_POWER_INSTANT = 186   # nvml.h: instantaneous board power (mW), newer drivers
+
+
 class NvmlPower:
-    """pynvml (nvidia-ml-py): nvmlDeviceGetPowerUsage in mW."""
+    """pynvml (nvidia-ml-py). Prefers the INSTANTANEOUS power field: on recent GPUs
+    nvmlDeviceGetPowerUsage is an average over about one second that updates only every
+    ~0.5 s, which flattens a 1.25 s busy/idle rhythm (seen on an RTX 3050 Laptop GPU:
+    a 2.6 W swing, half a step late). Falls back to the averaged reading."""
     kind = "pynvml"
 
     def __init__(self, index=0):
@@ -153,9 +159,33 @@ class NvmlPower:
             self.rated_w = pynvml.nvmlDeviceGetEnforcedPowerLimit(self.h) / 1000.0
         except Exception:
             self.rated_w = 0.0
+        self.instant = False
+        try:
+            fid = getattr(pynvml, "NVML_FI_DEV_POWER_INSTANT", NVML_FI_DEV_POWER_INSTANT)
+            v = pynvml.nvmlDeviceGetFieldValues(self.h, [fid])[0]
+            if v.nvmlReturn == 0 and self._field_w(v) > 0:
+                self.fid, self.instant = fid, True
+                self.kind = "pynvml-instant"
+        except Exception:
+            pass
         self.read()  # raises if unsupported
 
+    @staticmethod
+    def _field_w(v):
+        val = v.value
+        for attr in ("uiVal", "ulVal", "ullVal", "dVal"):
+            x = getattr(val, attr, None)
+            if x:
+                return float(x) / 1000.0
+        return 0.0
+
     def read(self):
+        if self.instant:
+            v = self.n.nvmlDeviceGetFieldValues(self.h, [self.fid])[0]
+            if v.nvmlReturn == 0:
+                w = self._field_w(v)
+                if w > 0:
+                    return w
         return self.n.nvmlDeviceGetPowerUsage(self.h) / 1000.0
 
     def close(self):
@@ -181,7 +211,15 @@ class SmiPower:
             self.rated_w = float(lim)
         except ValueError:
             self.rated_w = 0.0
-        self.proc = subprocess.Popen(["nvidia-smi", "-i", str(index), "--query-gpu=power.draw",
+        # power.draw.instant exists on newer drivers; plain power.draw is a ~1 s average
+        chk = subprocess.run(["nvidia-smi", "-i", str(index), "--query-gpu=power.draw.instant",
+                              "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=15)
+        field = "power.draw"
+        try:
+            float(chk.stdout.strip()); field = "power.draw.instant"; self.kind = "nvidia-smi-instant"
+        except ValueError:
+            pass
+        self.proc = subprocess.Popen(["nvidia-smi", "-i", str(index), "--query-gpu=" + field,
                                       "--format=csv,noheader,nounits", "-lms", "50"],
                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1)
         self.last = None
@@ -475,6 +513,32 @@ class Bridge:
     def hello(self):
         return {"t": "hello", "name": self.name, "src": "gpu", "rated_w": self.rated_w, "idle_w": self.idle_w}
 
+    def check_update_rate(self, seconds=1.5):
+        """Load the GPU briefly while sampling power every 20 ms and report how often the
+        reading really changes. A reading that refreshes slower than ~300 ms, or that averages
+        over ~1 s, cannot show Ballast's 1.25 s busy/idle rhythm."""
+        if isinstance(self.compute, NullCompute):
+            return None
+        vals, stop = [], threading.Event()
+
+        def sample():
+            while not stop.is_set():
+                try:
+                    vals.append(self.power.read())
+                except Exception:
+                    pass
+                time.sleep(SAMPLE_DT)
+        th = threading.Thread(target=sample, daemon=True); th.start()
+        self.compute.burn_until(time.monotonic() + seconds)
+        stop.set(); th.join(1)
+        changes = sum(1 for i in range(1, len(vals)) if vals[i] != vals[i - 1])
+        ms = 1000.0 * seconds / changes if changes else float("inf")
+        verdict = ("good: the step rhythm will show" if ms <= 150 else
+                   "slow: the rhythm will look flattened (expect a small, delayed swing)")
+        print("power reading %s refreshes every ~%s ms under load; %s" %
+              (self.power.kind, "%.0f" % ms if changes else "never", verdict), flush=True)
+        return ms
+
     def run(self, deadline):
         # idle baseline measured before joining the fleet
         self.name = getattr(self.power, "name", None) or getattr(self.compute, "name", "GPU")
@@ -489,6 +553,7 @@ class Bridge:
             time.sleep(SAMPLE_DT)
         self.idle_w = round(getattr(self.power, "idle_w", None) or (sum(samples) / len(samples) if samples else 0.0), 1)
         self.rated_w = round(getattr(self.power, "rated_w", 0.0) or max(samples or [0.0]), 1)
+        self.check_update_rate()
         for fn in (self.sampler, self.power_sender, self.worker, self.status_printer):
             threading.Thread(target=fn, daemon=True).start()
         try:
