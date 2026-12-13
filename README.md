@@ -4,7 +4,9 @@
 
 QNX Global Hackathon 2026 · Robotics & Medical (real-time systems where timing, safety and reliability are critical)
 
-<!-- DEMO_VIDEO -->
+**[▶ Watch the 2-minute demo](https://youtu.be/-P-77W_EXUM)**: a TV, an iPad, four phones and an NVIDIA GPU run as one AI data center against QNX OS 8.0.
+
+[![Ballast demo video](https://img.youtube.com/vi/-P-77W_EXUM/maxresdefault.jpg)](https://youtu.be/-P-77W_EXUM)
 
 ![Ballast live: the control-room wall on the TV and four phones as GPU racks](docs/assets/hero.jpg)
 
