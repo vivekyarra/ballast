@@ -1,14 +1,14 @@
 id: qnx-resmgr-telemetry
 title: Turn a Real-Time System into Files with a QNX 8.0 Resource Manager
 summary: Build a SCHED_FIFO shared-memory producer and a resource manager that exposes live telemetry and a safe control file under /dev, then test it in a QNX 8.0 QEMU image.
-categories: Real-Time Systems, System Programming
+categories: Real-Time Systems
 tags: intermediate
-platforms: QEMU, QNX 8.0
+platforms: QEMU, Windows (WSL), Ubuntu
 published: 2026-12-09
+featured: false
 status: published
 authors: Vivek Yarra
 feedback_link: https://github.com/qnx/codelabs/issues
-
 
 # Turn a Real-Time System into Files with a QNX 8.0 Resource Manager
 
