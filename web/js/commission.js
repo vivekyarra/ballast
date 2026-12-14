@@ -11,7 +11,7 @@
   }
   function pad(n) { return (n < 10 ? '0' : '') + n; }
 
-  const FOOTER = 'Example limits; set per interconnection agreement.';
+  const FOOTER = 'Example limits; set per interconnection agreement. Grid side: real-time model (hardware-in-the-loop).';
 
   BL.commission = {
     FOOTER: FOOTER,

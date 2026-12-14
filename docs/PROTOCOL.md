@@ -119,7 +119,7 @@ When finished (also written to `<events>/commissioning.json`, served at `GET /co
 ```json
 {"t":"commission","status":"done","verdict":"PASS","ts":1796820000000,
  "results":[{"id":"C1","name":"Forced oscillation, Ballast ON","limit":"<= 5.0 MW","measured":"1.1 MW (OFF: 27.2 MW, -96%)","pass":true}],
- "note":"Example limits; set per interconnection agreement.",
+ "note":"Example limits; set per interconnection agreement. Grid side: real-time model (hardware-in-the-loop).",
  "evidence":["/events/EV0001.cfg","/events/EV0002.cfg"]}
 ```
 Criteria: C1 oscillation (Ballast ON) ≤ 5 MW · C2 0 racks lost on a 0.7 pu / 300 ms sag · C3 99th-percentile ramp over 50 ms spans (Ballast ON, steady window) ≤ 150 MW/s, peak also reported · C4 0 samples lost and faults recorded · C5 1 kHz control loop meets its deadlines under gateway stress: on-time ticks (skipped ticks count as missed) ≥ 90%, and ≥ same-mode baseline (last 15 s of phase 3) − 5 points, in two windows: stress on the gateway core, and stress moved onto the controller's own core (the FIFO 90 loop must preempt it) · C6 gateway priority escalation refused, with the real error reported. C5 and C6 test QNX mechanisms; on any other OS they are reported as N/A and are not part of the verdict.
