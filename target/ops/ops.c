@@ -11,6 +11,7 @@
 #include "net/net.h"
 #include "../common/ctlmsg.h"
 #include "../common/rt.h"
+#include <errno.h>
 #include <math.h>
 #include <pthread.h>
 #include <signal.h>
@@ -499,7 +500,7 @@ static void commission_finish(void)
                            "timing is only reported on QNX");   /* no cross-OS timing figures */
     }
 
-    pass = C.esc > 0;
+    pass = (C.esc == EPERM);      /* refused by the ability lock, not some other error */
     if (C.esc == 0) snprintf(m, sizeof m, "ALLOWED");
     else if (C.esc < 0) snprintf(m, sizeof m, "not attempted");
     else snprintf(m, sizeof m, "refused (%s)", strerror(C.esc));
@@ -511,7 +512,7 @@ static void commission_finish(void)
     if (!on_qnx) bl_jw_key_str(&w, "scope", "Not running on QNX: C5 and C6 are not applicable and are not in the verdict.");
     struct timespec rt; clock_gettime(CLOCK_REALTIME, &rt);
     bl_jw_key_num(&w, "ts", (double)rt.tv_sec * 1000.0 + rt.tv_nsec / 1e6);
-    bl_jw_key_str(&w, "note", "Example limits; set per interconnection agreement.");
+    bl_jw_key_str(&w, "note", "Example limits; set per interconnection agreement. Grid side: real-time model (hardware-in-the-loop).");
     bl_jw_arr_begin(&w, "evidence");
     char ids[8][16]; int k = recent_event_ids(ids, 8, C.idx0);
     for (int i = 0; i < k; i++) { char e[160]; snprintf(e, sizeof e, "/events/%s.cfg", ids[i]); bl_jw_str(&w, e); }
