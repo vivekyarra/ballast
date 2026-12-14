@@ -31,9 +31,13 @@ Tools that shift data-center load over minutes exist. These events happen in **m
 
 ## The live system
 
-| Operator console (iPad): one tap starts the grid test | Real grid data: the GB power cut of 9 August 2019 |
+![The control-room wall, served live by Ballast on QNX OS 8.0](docs/assets/wall.jpg)
+
+| Operator console: one tap starts the grid test | Real grid data: the GB power cut of 9 August 2019 |
 |---|---|
-| ![iPad console](docs/assets/console.jpg) | ![Real-event replay on the wall](docs/assets/replay.jpg) |
+| ![Operator console](docs/assets/console.jpg) | ![Real-event replay on the wall](docs/assets/replay.jpg) |
+
+![Four racks computing in step, with Ballast's staggered offsets (0, 150, 300, 450 ms)](docs/assets/racks.jpg)
 
 - **Four phones are GPU racks.** Each runs real compute (WebGPU, WebGL2 or JavaScript) in step, like one AI training job. Phones, tablets and console browsers join by scanning the QR code on the wall.
 - **The TV is the control-room wall**: facility power, oscillation spectrum, voltage, frequency, rack states, recorder health and the commissioning banner.
@@ -41,7 +45,7 @@ Tools that shift data-center load over minutes exist. These events happen in **m
 - **A real NVIDIA GPU joins as a rack** through [`tools/gpu_bridge.py`](tools/gpu_bridge.py), with NVML-measured watts.
 - **Ballast runs on QNX OS 8.0** on the laptop, against a real-time grid model of the point of common coupling (hardware-in-the-loop).
 
-![A real NVIDIA GPU laptop as a rack, next to the console with a PASS certificate](docs/assets/gpu.jpg)
+![A real NVIDIA GPU laptop as a rack (left), next to the console running the grid test (right)](docs/assets/gpu.jpg)
 
 ## Results
 
@@ -56,7 +60,7 @@ Commissioning certificate from the live run with four phones, on QNX OS 8.0 with
 | C5 | 1 kHz control loop meets its deadlines under gateway stress (≥ 90% on time and ≥ baseline − 5 points), stress on the gateway's core and then on the controller's own core | **99.8%** and **98.7%** (baseline 99.9%; 100.0% of wake-ups ≤ 1 ms) | PASS |
 | C6 | Gateway priority escalation refused | **refused** (Operation not permitted) | PASS |
 
-![The commissioning certificate on the wall](docs/assets/certificate.jpg)
+![Commissioning certificate from a repeat run on QNX OS 8.0, security policy enforced: PASS, 6 of 6](docs/assets/certificate.jpg)
 
 | Scenario | Ballast OFF | Ballast ON |
 |---|---|---|
